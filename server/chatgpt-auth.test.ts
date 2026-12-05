@@ -1,36 +1,62 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
-import { CODEX_OAUTH, createChatGptAuth, type ChatGptAuth } from "./chatgpt-auth.ts";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createChatGptAuth, SIWC, type ChatGptAuth } from "./chatgpt-auth.ts";
 
 const ISSUER = "https://auth.example.test";
 const NOW = 1_800_000_000_000;
+const ISSUED = "oaiapp_123";
+const PLAN_SCOPE = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 
-function jwt(claims: Record<string, unknown>): string {
-  const enc = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  return `${enc({ alg: "none" })}.${enc(claims)}.sig`;
+let keys: Awaited<ReturnType<typeof generateKeyPair>>;
+let jwks: { keys: unknown[] };
+beforeAll(async () => {
+  keys = await generateKeyPair("RS256");
+  jwks = { keys: [{ ...(await exportJWK(keys.publicKey)), kid: "k1", alg: "RS256", use: "sig" }] };
+});
+
+function idToken(claims: { nonce?: string; sub?: string; aud?: string; iss?: string; key?: CryptoKey } = {}) {
+  const jwt = new SignJWT({ email: "ada@example.com", ...(claims.nonce ? { nonce: claims.nonce } : {}) })
+    .setProtectedHeader({ alg: "RS256", kid: "k1" })
+    .setIssuer(claims.iss ?? ISSUER)
+    .setAudience(claims.aud ?? ISSUED)
+    .setSubject(claims.sub ?? "user_1")
+    .setIssuedAt(NOW / 1000)
+    .setExpirationTime(NOW / 1000 + 3600);
+  return jwt.sign(claims.key ?? keys.privateKey);
 }
 
-const idToken = (account = "acct_1") =>
-  jwt({
-    email: "ada@example.com",
-    "https://api.openai.com/auth": { chatgpt_account_id: account, chatgpt_plan_type: "plus" },
-  });
-const accessToken = (expSeconds: number, tag = "a") => jwt({ exp: expSeconds, tag });
+type Call = { url: string; form: Record<string, string> };
 
-type Call = { url: string; init: RequestInit };
-
-/** A fake auth.openai.com token endpoint that records requests. */
-function fakeIssuer(respond: (call: Call) => Response) {
+/** A fake auth.openai.com: JWKS, discovery, token and revocation endpoints. */
+function fakeIssuer() {
   const calls: Call[] = [];
+  let token: (form: Record<string, string>) => Promise<Response> = async () => json({}, 500);
+  let revoke = () => new Response(null, { status: 200 });
   const fetchFn = (async (url: string | URL | Request, init?: RequestInit) => {
-    const call = { url: String(url), init: init ?? {} };
-    calls.push(call);
-    return respond(call);
+    const u = String(url);
+    const form = Object.fromEntries(new URLSearchParams(String(init?.body ?? "")));
+    calls.push({ url: u, form });
+    if (u === `${ISSUER}/.well-known/jwks.json`) return json(jwks);
+    if (u === `${ISSUER}/.well-known/openid-configuration`) return json({ revocation_endpoint: `${ISSUER}/oauth/revoke` });
+    if (u === `${ISSUER}/api/accounts/oauth/token`) return token(form);
+    if (u === `${ISSUER}/oauth/revoke`) return revoke();
+    return json({}, 404);
   }) as typeof fetch;
-  return { calls, fetchFn };
+  return {
+    calls,
+    fetchFn,
+    tokenCalls: () => calls.filter((c) => c.url.endsWith("/oauth/token")),
+    onToken(fn: typeof token) {
+      token = fn;
+    },
+    onRevoke(fn: typeof revoke) {
+      revoke = fn;
+    },
+  };
 }
 
 const json = (body: unknown, status = 200) =>
@@ -39,138 +65,222 @@ const json = (body: unknown, status = 200) =>
 let auth: ChatGptAuth | undefined;
 afterEach(() => auth?.close());
 
-function setup(respond: (call: Call) => Response, opts: { now?: () => number } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "cgpt-"));
-  const file = join(dir, "chatgpt-auth.json");
-  const issuer = fakeIssuer(respond);
-  auth = createChatGptAuth({ file, appUrl: "http://app.test/", issuer: ISSUER, port: 0, fetch: issuer.fetchFn, now: opts.now ?? (() => NOW) });
-  return { auth, file, ...issuer };
+function setup() {
+  const file = join(mkdtempSync(join(tmpdir(), "cgpt-")), "chatgpt-auth.json");
+  const issuer = fakeIssuer();
+  auth = createChatGptAuth({ file, appUrl: "http://app.test/", issuer: ISSUER, port: 0, fetch: issuer.fetchFn, now: () => NOW });
+  return { auth, file, issuer };
 }
 
-function seed(file: string, access: string) {
-  writeFileSync(file, JSON.stringify({ idToken: idToken(), accessToken: access, refreshToken: "rt_old", accountId: "acct_1" }));
+const tokenResponse = async (nonce: string, scope = PLAN_SCOPE) =>
+  json({ access_token: "at_1", refresh_token: "rt_1", id_token: await idToken({ nonce }), token_type: "Bearer", expires_in: 3600, scope });
+
+/** Runs a first-time registration through the real callback listener. */
+async function register(a: ChatGptAuth, issuer: ReturnType<typeof fakeIssuer>, scope = PLAN_SCOPE) {
+  const authorize = new URL(await a.startLogin()).searchParams;
+  issuer.onToken(() => tokenResponse(authorize.get("nonce")!, scope));
+  const res = await fetch(`${authorize.get("redirect_uri")}?code=code_1&state=${authorize.get("state")}&client_id=${ISSUED}`, { redirect: "manual" });
+  return { authorize, res };
 }
 
-describe("sign-in", () => {
-  it("builds the Codex authorize URL with a PKCE S256 challenge and a fresh state", async () => {
-    const { auth } = setup(() => json({}));
+describe("first sign-in (dynamic registration)", () => {
+  it("builds the authorize URL with PKCE, state, nonce, host id and plan scopes", async () => {
+    const { auth, file } = setup();
     const url = new URL(await auth.startLogin());
     const q = url.searchParams;
-    expect(url.origin + url.pathname).toBe(`${ISSUER}/oauth/authorize`);
+    expect(url.origin + url.pathname).toBe(`${ISSUER}/api/accounts/authorize`);
+    expect(q.get("client_id")).toBe("dynamic_agent_client");
+    expect(q.get("agent_name_hint")).toBe("Math Viz Sims");
+    expect(q.get("ext_agent_host_id")).toMatch(/^urn:uuid:[0-9a-f-]{36}$/);
+    expect(q.get("ext_agent_host_id")).toBe(JSON.parse(readFileSync(file, "utf8")).hostId);
     expect(q.get("response_type")).toBe("code");
-    expect(q.get("client_id")).toBe(CODEX_OAUTH.clientId);
-    expect(q.get("scope")).toBe(CODEX_OAUTH.scope);
+    expect(q.get("scope")).toBe(PLAN_SCOPE);
+    expect(q.get("resource")).toBe("https://api.openai.com/v1");
+    expect(q.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
     expect(q.get("code_challenge_method")).toBe("S256");
     expect(q.get("code_challenge")).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    expect(q.get("redirect_uri")).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/auth\/callback$/);
-    expect(q.get("originator")).toBe("codex_cli_rs");
-    expect(q.get("codex_cli_simplified_flow")).toBe("true");
-    expect(q.get("id_token_add_organizations")).toBe("true");
-    const second = new URL(await auth.startLogin()).searchParams;
-    expect(second.get("state")).not.toBe(q.get("state"));
-    expect(second.get("code_challenge")).not.toBe(q.get("code_challenge"));
+    expect(q.get("state")).toBeTruthy();
+    expect(q.get("nonce")).toBeTruthy();
+    expect(q.has("id_token_hint")).toBe(false);
+
+    const again = new URL(await auth.startLogin()).searchParams;
+    expect(again.get("state")).not.toBe(q.get("state"));
+    expect(again.get("nonce")).not.toBe(q.get("nonce"));
+    expect(again.get("ext_agent_host_id")).toBe(q.get("ext_agent_host_id"));
   });
 
-  it("exchanges the code on the callback listener, stores tokens and redirects to the app", async () => {
-    const { auth, calls, file } = setup(() =>
-      json({ id_token: idToken(), access_token: accessToken(NOW / 1000 + 3600), refresh_token: "rt_1" }),
-    );
-    const authorize = new URL(await auth.startLogin()).searchParams;
-    const redirectUri = authorize.get("redirect_uri")!;
+  it("exchanges the code with the issued client id, verifies the ID token and stores credentials", async () => {
+    const { auth, file, issuer } = setup();
+    const { authorize, res } = await register(auth, issuer);
 
-    const res = await fetch(`${redirectUri}?code=code_1&state=${authorize.get("state")}`, { redirect: "manual" });
     expect(res.status).toBe(302);
     expect(res.headers.get("location")).toBe("http://app.test/");
-
-    expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe(`${ISSUER}/oauth/token`);
-    const form = new URLSearchParams(String(calls[0]!.init.body));
-    expect(Object.fromEntries(form)).toMatchObject({
+    const [exchange] = issuer.tokenCalls();
+    expect(exchange!.form).toMatchObject({
       grant_type: "authorization_code",
-      client_id: CODEX_OAUTH.clientId,
+      client_id: ISSUED,
       code: "code_1",
-      redirect_uri: redirectUri,
+      redirect_uri: authorize.get("redirect_uri"),
+      resource: "https://api.openai.com/v1",
     });
-    const challenge = createHash("sha256").update(form.get("code_verifier")!).digest("base64url");
-    expect(challenge).toBe(authorize.get("code_challenge"));
+    expect(createHash("sha256").update(exchange!.form.code_verifier!).digest("base64url")).toBe(authorize.get("code_challenge"));
 
-    expect(auth.status()).toEqual({ signedIn: true, email: "ada@example.com", plan: "plus" });
-    expect(await auth.getAccess()).toEqual({ accessToken: accessToken(NOW / 1000 + 3600), accountId: "acct_1" });
+    expect(auth.status()).toEqual({ signedIn: true, email: "ada@example.com", planUsage: true });
+    expect(await auth.getAccessToken()).toBe("at_1");
+    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ clientId: ISSUED, subject: "user_1" });
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 
-  it("rejects a callback with the wrong state and does not call the token endpoint", async () => {
-    const { auth, calls } = setup(() => json({}));
+  it("rejects a callback with the wrong state without calling the token endpoint", async () => {
+    const { auth, issuer } = setup();
     const authorize = new URL(await auth.startLogin()).searchParams;
-    const res = await fetch(`${authorize.get("redirect_uri")}?code=c&state=forged`, { redirect: "manual" });
+    const res = await fetch(`${authorize.get("redirect_uri")}?code=c&state=forged&client_id=${ISSUED}`, { redirect: "manual" });
     expect(res.status).toBe(400);
-    expect(calls).toHaveLength(0);
-    expect(auth.status()).toEqual({ signedIn: false });
+    expect(issuer.tokenCalls()).toHaveLength(0);
+    expect(auth.status().signedIn).toBe(false);
   });
 
   it("accepts a state only once", async () => {
-    const { auth } = setup(() =>
-      json({ id_token: idToken(), access_token: accessToken(NOW / 1000 + 3600), refresh_token: "rt_1" }),
-    );
-    const state = new URL(await auth.startLogin()).searchParams.get("state")!;
-    await auth.handleCallback(new URLSearchParams({ code: "c", state }));
-    await expect(auth.handleCallback(new URLSearchParams({ code: "c", state }))).rejects.toThrow(/state/);
+    const { auth, issuer } = setup();
+    const { authorize } = await register(auth, issuer);
+    await expect(
+      auth.handleCallback(new URLSearchParams({ code: "c", state: authorize.get("state")!, client_id: ISSUED })),
+    ).rejects.toThrow(/state/);
   });
 
-  it("surfaces an OAuth error from the callback", async () => {
-    const { auth } = setup(() => json({}));
+  it("treats a registration callback without an issued client id as incomplete", async () => {
+    const { auth, issuer } = setup();
     const state = new URL(await auth.startLogin()).searchParams.get("state")!;
-    await expect(
-      auth.handleCallback(new URLSearchParams({ state, error: "access_denied", error_description: "no entitlement" })),
-    ).rejects.toThrow("no entitlement");
+    await expect(auth.handleCallback(new URLSearchParams({ code: "c", state }))).rejects.toThrow(/client id/);
+    expect(issuer.tokenCalls()).toHaveLength(0);
+  });
+
+  it("stops on a declined consent", async () => {
+    const { auth } = setup();
+    const state = new URL(await auth.startLogin()).searchParams.get("state")!;
+    await expect(auth.handleCallback(new URLSearchParams({ state, error: "access_denied" }))).rejects.toThrow(/declined/);
+  });
+
+  it("rejects an ID token with the wrong nonce, audience or signature", async () => {
+    const other = await generateKeyPair("RS256");
+    for (const bad of [{ nonce: "wrong" }, { aud: "oaiapp_other" }, { key: other.privateKey }]) {
+      const { auth, issuer } = setup();
+      const authorize = new URL(await auth.startLogin()).searchParams;
+      issuer.onToken(async () =>
+        json({ access_token: "at", refresh_token: "rt", expires_in: 3600, scope: PLAN_SCOPE, id_token: await idToken({ nonce: authorize.get("nonce")!, ...bad }) }),
+      );
+      await expect(
+        auth.handleCallback(new URLSearchParams({ code: "c", state: authorize.get("state")!, client_id: ISSUED })),
+      ).rejects.toThrow();
+      expect(auth.status().signedIn).toBe(false);
+      auth.close();
+    }
+  });
+
+  it("signs in without plan usage when the plan scope is not granted", async () => {
+    const { auth, issuer } = setup();
+    await register(auth, issuer, "openid profile email offline_access");
+    expect(auth.status()).toEqual({ signedIn: true, email: "ada@example.com", planUsage: false });
+    await expect(auth.getAccessToken()).rejects.toThrow(/plan usage is not enabled/);
+  });
+});
+
+describe("returning sign-in", () => {
+  it("reuses the issued client id and host id, with login hints and without the registration hint", async () => {
+    const { auth, issuer } = setup();
+    const first = (await register(auth, issuer)).authorize;
+    const q = new URL(await auth.startLogin({ consent: true })).searchParams;
+    expect(q.get("client_id")).toBe(ISSUED);
+    expect(q.get("ext_agent_host_id")).toBe(first.get("ext_agent_host_id"));
+    expect(q.has("agent_name_hint")).toBe(false);
+    expect(q.get("id_token_hint")).toBeTruthy();
+    expect(q.get("login_hint")).toBe("ada@example.com");
+    expect(q.get("prompt")).toBe("consent");
+  });
+
+  it("rejects a callback that names a different client id", async () => {
+    const { auth, issuer } = setup();
+    await register(auth, issuer);
+    const state = new URL(await auth.startLogin()).searchParams.get("state")!;
+    await expect(auth.handleCallback(new URLSearchParams({ code: "c", state, client_id: "oaiapp_other" }))).rejects.toThrow(/different client id/);
   });
 });
 
 describe("tokens", () => {
-  it("returns the stored token without a refresh while it is fresh", async () => {
-    const { auth, calls, file } = setup(() => json({}));
-    seed(file, accessToken(NOW / 1000 + 3600));
-    await auth.getAccess();
-    expect(calls).toHaveLength(0);
+  function seed(file: string, expiresAt: number, scopes = PLAN_SCOPE.split(" ")) {
+    writeFileSync(
+      file,
+      JSON.stringify({ hostId: "urn:uuid:x", clientId: ISSUED, subject: "user_1", email: "ada@example.com", tokens: { accessToken: "at_old", refreshToken: "rt_old", expiresAt, scopes } }),
+    );
+  }
+
+  it("returns a fresh token without refreshing", async () => {
+    const { auth, file, issuer } = setup();
+    seed(file, NOW + 3_600_000);
+    expect(await auth.getAccessToken()).toBe("at_old");
+    expect(issuer.tokenCalls()).toHaveLength(0);
   });
 
-  it("refreshes a token that expires within five minutes, once for concurrent callers", async () => {
-    const fresh = accessToken(NOW / 1000 + 3600, "new");
-    const { auth, calls, file } = setup(() => json({ access_token: fresh, refresh_token: "rt_new" }));
-    seed(file, accessToken(NOW / 1000 + 60));
+  it("refreshes a token near expiry once for concurrent callers and stores the rotated refresh token", async () => {
+    const { auth, file, issuer } = setup();
+    seed(file, NOW + 60_000);
+    issuer.onToken(async () => json({ access_token: "at_new", refresh_token: "rt_new", expires_in: 3600, scope: PLAN_SCOPE }));
 
-    const [a, b] = await Promise.all([auth.getAccess(), auth.getAccess()]);
-    expect(a).toEqual({ accessToken: fresh, accountId: "acct_1" });
-    expect(b).toEqual(a);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]!.url).toBe(`${ISSUER}/oauth/token`);
-    expect(JSON.parse(String(calls[0]!.init.body))).toMatchObject({
-      client_id: CODEX_OAUTH.clientId,
+    expect(await Promise.all([auth.getAccessToken(), auth.getAccessToken()])).toEqual(["at_new", "at_new"]);
+    expect(issuer.tokenCalls()).toHaveLength(1);
+    expect(issuer.tokenCalls()[0]!.form).toEqual({
       grant_type: "refresh_token",
+      client_id: ISSUED,
       refresh_token: "rt_old",
+      resource: "https://api.openai.com/v1",
     });
-    expect(JSON.parse(readFileSync(file, "utf8"))).toMatchObject({ accessToken: fresh, refreshToken: "rt_new" });
+    expect(JSON.parse(readFileSync(file, "utf8")).tokens).toEqual({
+      accessToken: "at_new",
+      refreshToken: "rt_new",
+      expiresAt: NOW + 3_600_000,
+      scopes: PLAN_SCOPE.split(" "),
+    });
   });
 
-  it("signs out when the refresh token is rejected", async () => {
-    const { auth, file } = setup(() => json({ error: { code: "refresh_token_expired" } }, 401));
-    seed(file, accessToken(NOW / 1000 - 10));
-    await expect(auth.getAccess()).rejects.toThrow(/sign in again/);
-    expect(auth.status()).toEqual({ signedIn: false });
+  it("ends the session when the refresh token is unusable, keeping the registration", async () => {
+    const { auth, file, issuer } = setup();
+    seed(file, NOW - 1000);
+    issuer.onToken(async () => json({ error: "refresh_token_reused" }, 400));
+    await expect(auth.getAccessToken()).rejects.toThrow(/sign in again/);
+    expect(auth.status().signedIn).toBe(false);
+    expect(new URL(await auth.startLogin()).searchParams.get("client_id")).toBe(ISSUED);
   });
 
   it("keeps the session on a transient refresh failure", async () => {
-    const { auth, file } = setup(() => json({}, 503));
-    seed(file, accessToken(NOW / 1000 - 10));
-    await expect(auth.getAccess()).rejects.toThrow(/503/);
+    const { auth, file, issuer } = setup();
+    seed(file, NOW - 1000);
+    issuer.onToken(async () => json({}, 503));
+    await expect(auth.getAccessToken()).rejects.toThrow(/503/);
     expect(auth.status().signedIn).toBe(true);
   });
 
-  it("logout removes the stored tokens", async () => {
-    const { auth, file } = setup(() => json({}));
-    seed(file, accessToken(NOW / 1000 + 3600));
-    auth.logout();
-    expect(existsSync(file)).toBe(false);
-    await expect(auth.getAccess()).rejects.toThrow(/not signed in/);
+  it("logout revokes the refresh token and keeps the registration for next time", async () => {
+    const { auth, file, issuer } = setup();
+    seed(file, NOW + 3_600_000);
+    expect(await auth.logout()).toEqual({ revoked: true });
+    const revoke = issuer.calls.find((c) => c.url.endsWith("/oauth/revoke"))!;
+    expect(revoke.form).toEqual({ token: "rt_old", token_type_hint: "refresh_token", client_id: ISSUED });
+    expect(auth.status()).toEqual({ signedIn: false, planUsage: false });
+    await expect(auth.getAccessToken()).rejects.toThrow(/not signed in/);
+    const next = new URL(await auth.startLogin()).searchParams;
+    expect(next.get("client_id")).toBe(ISSUED);
+    expect(next.has("id_token_hint")).toBe(false);
   });
+
+  it("logout still clears local tokens when revocation fails, and says so", async () => {
+    const { auth, file, issuer } = setup();
+    seed(file, NOW + 3_600_000);
+    issuer.onRevoke(() => new Response("down", { status: 503 }));
+    expect(await auth.logout()).toEqual({ revoked: false });
+    expect(auth.status().signedIn).toBe(false);
+  });
+});
+
+it("exports the documented constants", () => {
+  expect(SIWC.scope.split(" ")).toContain(SIWC.planScope);
 });

@@ -1,26 +1,20 @@
-// The tutor's streaming chat call, sent to the ChatGPT-subscription backend the
-// Codex CLI uses. Callers speak OpenAI chat-completions shapes (the same ones the
-// OpenRouter tutor uses); this file converts to and from the Responses API format.
-//
-// From github.com/openai/codex (codex-rs):
-//   model-provider-info/src/lib.rs   base URL https://chatgpt.com/backend-api/codex
-//   codex-api/src/endpoint/responses.rs  POST {base}/responses, Accept: text/event-stream
-//   http-client/src/openai_headers.rs    chatgpt-account-id header
-//   core/src/client.rs                   request body: store false, stream true,
-//                                        tool_choice auto, instructions as a developer message
-//   tools/src/tool_spec.rs               "Responses Lite" models get their function tools as an
-//                                        additional_tools input item in the "functions" namespace
-//   models-manager/models.json           gpt-6-luna: "Fast and affordable", lowest effort "low",
-//                                        Responses Lite; gpt-5.5 is the one non-Lite model
-//   codex-api/src/sse/responses.rs       stream events handled below
+// The tutor's streaming chat call on the user's ChatGPT plan, through the public
+// Responses API with the Sign in with ChatGPT access token:
+// https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference
+// Callers speak OpenAI chat-completions shapes (the same ones the OpenRouter tutor
+// uses); this file converts to and from the Responses format, following the
+// preview rules in .../preview-limitations:
+//   - store: false and stream: true, the full history in `input` every time
+//   - system prompt via `instructions`; system-role items are rejected
+//   - function tools inside a namespace, here an additional_tools input item
+//   - no temperature, max_output_tokens, metadata, previous_response_id, ...
 
-import { randomUUID } from "node:crypto";
-import { CODEX_OAUTH, type ChatGptAuth } from "./chatgpt-auth.ts";
+import type { ChatGptAuth } from "./chatgpt-auth.ts";
 
-export const CHATGPT_BACKEND = "https://chatgpt.com/backend-api/codex";
+export const OPENAI_API = "https://api.openai.com/v1";
+// The fast, affordable model in the Codex catalog. Check what an account can use
+// with listModels(); not every model is available to every plan.
 export const DEFAULT_CHATGPT_MODEL = "gpt-6-luna";
-// Models Codex sends top-level `tools` for; all others use Responses Lite.
-const NON_LITE_MODELS = new Set(["gpt-5.5"]);
 
 // ---- OpenAI chat-completions shapes (what the tutor already uses) ----
 
@@ -53,10 +47,25 @@ export interface StreamChatResult {
   toolCalls: ToolCall[];
 }
 
+/**
+ * A failed ChatGPT-plan request. `code` is OpenAI's error code when there is one, e.g.
+ * subscription_sharing_usage_limit_exceeded: send the user to SIWC.usageUrl ("Manage usage").
+ */
+export class ChatGptPlanError extends Error {
+  constructor(
+    message: string,
+    readonly status?: number,
+    readonly code?: string,
+    readonly requestId?: string,
+  ) {
+    super(message);
+  }
+}
+
 export interface ChatGptModelOptions {
-  auth: Pick<ChatGptAuth, "getAccess">;
+  auth: Pick<ChatGptAuth, "getAccessToken">;
   model?: string;
-  /** Reasoning effort; "low" is the lowest the current Codex models accept. */
+  /** Reasoning effort; "low" is the lowest gpt-6-luna accepts. */
   effort?: string;
   baseUrl?: string;
   fetch?: typeof fetch;
@@ -64,64 +73,81 @@ export interface ChatGptModelOptions {
 
 export function createChatGptModel(opts: ChatGptModelOptions) {
   const model = opts.model ?? DEFAULT_CHATGPT_MODEL;
-  const baseUrl = (opts.baseUrl ?? CHATGPT_BACKEND).replace(/\/$/, "");
+  const baseUrl = (opts.baseUrl ?? OPENAI_API).replace(/\/$/, "");
   const doFetch = opts.fetch ?? fetch;
-  const lite = !NON_LITE_MODELS.has(model);
-
-  async function send(body: string, forceRefresh: boolean, signal?: AbortSignal) {
-    const { accessToken, accountId } = await opts.auth.getAccess({ forceRefresh });
-    return doFetch(`${baseUrl}/responses`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        "chatgpt-account-id": accountId,
-        originator: CODEX_OAUTH.originator,
-        "session-id": randomUUID(),
-        "Content-Type": "application/json",
-        Accept: "text/event-stream",
-      },
-      body,
-      signal,
-    });
-  }
 
   return {
     model,
+
     async streamChat(req: StreamChatRequest): Promise<StreamChatResult> {
-      const body = JSON.stringify(toResponsesRequest(req, model, opts.effort ?? "low", lite));
-      let res = await send(body, false, req.signal);
-      // Codex refreshes once after a 401 and retries.
-      if (res.status === 401) res = await send(body, true, req.signal);
-      if (!res.ok || !res.body) {
-        const detail = await res.text().catch(() => "");
-        throw new Error(`ChatGPT backend HTTP ${res.status}: ${detail.slice(0, 500)}`);
-      }
-      return readResponsesStream(res.body, req.onText);
+      const res = await doFetch(`${baseUrl}/responses`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${await opts.auth.getAccessToken()}`,
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify(toResponsesRequest(req, model, opts.effort ?? "low")),
+        signal: req.signal,
+      });
+      if (!res.ok || !res.body) throw await httpError(res);
+      return readResponsesStream(res.body, req.onText, res.headers.get("x-request-id") ?? undefined);
+    },
+
+    /** Models the signed-in account can use, in the server's order. */
+    async listModels(): Promise<{ slug: string; displayName: string }[]> {
+      const res = await doFetch(`${baseUrl}/models`, {
+        headers: { Authorization: `Bearer ${await opts.auth.getAccessToken()}` },
+      });
+      if (!res.ok) throw await httpError(res);
+      const body = (await res.json()) as { models?: { slug: string; display_name?: string; visibility?: string }[] };
+      return (body.models ?? [])
+        .filter((m) => m.visibility === "list")
+        .map((m) => ({ slug: m.slug, displayName: m.display_name ?? m.slug }));
     },
   };
+}
+
+async function httpError(res: Response): Promise<ChatGptPlanError> {
+  const text = await res.text().catch(() => "");
+  let code: string | undefined;
+  let detail = text.slice(0, 500);
+  try {
+    // Either the standard { error: { code, message } } or a bare { detail } from admission.
+    const body = JSON.parse(text) as { error?: { code?: string; message?: string }; detail?: string };
+    code = body.error?.code;
+    detail = body.error?.message ?? body.detail ?? detail;
+  } catch {}
+  const requestId = res.headers.get("x-request-id") ?? undefined;
+  return new ChatGptPlanError(`ChatGPT plan request failed (HTTP ${res.status}${code ? `, ${code}` : ""}): ${detail}`, res.status, code, requestId);
 }
 
 // ---- chat-completions -> Responses ----
 
 type ResponsesItem = Record<string, unknown>;
 
-function toResponsesRequest(req: StreamChatRequest, model: string, effort: string, lite: boolean) {
+function toResponsesRequest(req: StreamChatRequest, model: string, effort: string) {
   const input: ResponsesItem[] = [];
-  const functions = (req.tools ?? []).map((t) => ({
-    type: "function",
-    name: t.function.name,
-    description: t.function.description ?? "",
-    strict: false,
-    parameters: t.function.parameters ?? { type: "object", properties: {} },
-  }));
-  if (lite && functions.length > 0) {
+  if (req.tools?.length) {
     input.push({
       type: "additional_tools",
       role: "developer",
-      tools: [{ type: "namespace", name: "functions", description: "", tools: functions }],
+      tools: [
+        {
+          type: "namespace",
+          name: "functions",
+          description: "",
+          tools: req.tools.map((t) => ({
+            type: "function",
+            name: t.function.name,
+            description: t.function.description ?? "",
+            strict: false,
+            parameters: t.function.parameters ?? { type: "object", properties: {} },
+          })),
+        },
+      ],
     });
   }
-  if (req.system) input.push(message("developer", "input_text", req.system));
   for (const m of req.messages) {
     if (m.role === "system") input.push(message("developer", "input_text", m.content));
     else if (m.role === "user") input.push(message("user", "input_text", m.content));
@@ -129,27 +155,11 @@ function toResponsesRequest(req: StreamChatRequest, model: string, effort: strin
     else if (m.role === "assistant") {
       if (m.content) input.push(message("assistant", "output_text", m.content));
       for (const c of m.tool_calls ?? []) {
-        input.push({
-          type: "function_call",
-          name: c.function.name,
-          ...(lite ? { namespace: "functions" } : {}),
-          arguments: c.function.arguments,
-          call_id: c.id,
-        });
+        input.push({ type: "function_call", namespace: "functions", name: c.function.name, arguments: c.function.arguments, call_id: c.id });
       }
     }
   }
-  return {
-    model,
-    stream: true,
-    input,
-    ...(!lite && functions.length > 0 ? { tools: functions } : {}),
-    tool_choice: "auto",
-    parallel_tool_calls: true,
-    reasoning: { effort },
-    store: false,
-    include: [],
-  };
+  return { model, instructions: req.system, input, reasoning: { effort }, store: false, stream: true };
 }
 
 function message(role: string, type: "input_text" | "output_text", text: string): ResponsesItem {
@@ -160,7 +170,8 @@ function message(role: string, type: "input_text" | "output_text", text: string)
 
 async function readResponsesStream(
   body: ReadableStream<Uint8Array>,
-  onText?: (delta: string) => void,
+  onText: ((delta: string) => void) | undefined,
+  requestId: string | undefined,
 ): Promise<StreamChatResult> {
   let text = "";
   const toolCalls: ToolCall[] = [];
@@ -184,17 +195,23 @@ async function readResponsesStream(
         break;
       }
       case "response.completed":
-      case "response.incomplete":
         return { text, toolCalls };
-      case "response.failed": {
-        const error = (event.response as { error?: { message?: string } } | undefined)?.error;
-        throw new Error(`ChatGPT response failed: ${error?.message ?? "unknown error"}`);
+      case "response.incomplete": {
+        const reason = (event.response as { incomplete_details?: { reason?: string } } | undefined)?.incomplete_details?.reason;
+        throw new ChatGptPlanError(`ChatGPT response incomplete: ${reason ?? "unknown reason"}`, undefined, "incomplete", requestId);
       }
-      case "error":
-        throw new Error(`ChatGPT stream error: ${String(event.message ?? event.code ?? "unknown")}`);
+      case "response.failed": {
+        // Usage limits arrive here too, after streaming has begun.
+        const error = (event.response as { error?: { code?: string; message?: string } } | undefined)?.error;
+        throw new ChatGptPlanError(`ChatGPT response failed: ${error?.message ?? error?.code ?? "unknown error"}`, undefined, error?.code, requestId);
+      }
+      case "error": {
+        const code = typeof event.code === "string" ? event.code : undefined;
+        throw new ChatGptPlanError(`ChatGPT stream error: ${String(event.message ?? code ?? "unknown")}`, undefined, code, requestId);
+      }
     }
   }
-  throw new Error("ChatGPT stream ended before response.completed");
+  throw new ChatGptPlanError("ChatGPT stream ended before response.completed", undefined, undefined, requestId);
 }
 
 async function* sseEvents(body: ReadableStream<Uint8Array>): AsyncGenerator<Record<string, unknown>> {
