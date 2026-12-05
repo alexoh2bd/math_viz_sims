@@ -19,10 +19,7 @@
             <span class="topic" id="topic"></span>
             <b id="title"></b>
           </div>
-          <div class="actions">
-            <button type="button" class="icon-btn tip-below" id="mascotToggle"></button>
-            <button type="button" class="icon-btn tip-below" id="voice"></button>
-          </div>
+          <div class="actions"></div>
         </div>
         <div class="progress" aria-label="Progress">
           <div class="segs" id="steps"></div>
@@ -56,7 +53,12 @@
       <div class="readouts float" id="readouts"></div>
       <div class="mascot" id="mascot"></div>
       <div class="task float" id="task" role="status" hidden></div>
-      <div class="toolbar float" id="tools" role="toolbar" aria-label="Scene tools"></div>
+      <div class="toolbar float" role="toolbar" aria-label="Tools">
+        <button type="button" class="tool icon switch" id="mascotToggle"></button>
+        <button type="button" class="tool icon switch" id="voice"></button>
+        <span class="sep"></span>
+        <div class="scene-tools" id="tools"></div>
+      </div>
     </main>
   </div>
   <script type="module" src="/src/main.ts"></script>
