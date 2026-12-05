@@ -2,11 +2,12 @@
 // student's progress through a lesson, where the class goes wrong, and any
 // student's conversation replayed.
 //
-// The address says what's open: #<class>/<lesson>/<student>, each part optional.
+// The address says what's open: #<class>/<lesson>/<student>/<step>, each part
+// optional; with a step, the student's replay opens at that step.
 
-import { Check, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, Play, Plus, RotateCcw, X } from "lucide";
+import { Check, ChevronRight, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, Play, Plus, RotateCcw, X } from "lucide";
 import type { CatalogLesson, ClassDetail, ClassSummary } from "../../server/classes.ts";
-import type { Report, ReplaySession, StepSummary, StudentStep } from "../../shared/report.ts";
+import { NEEDED_HELP_AT, neededHelp, type MistakeGroup, type Question, type Report, type ReplaySession, type StudentStep } from "../../shared/report.ts";
 import { ago, api, ApiError, authPage, brand, button, duration, el, icon, me, showFailure, signOut, type User } from "./account.ts";
 import { setTex } from "./tex.ts";
 
@@ -18,15 +19,15 @@ let catalog: CatalogLesson[] = [];
 
 // ---------- routing ----------
 
-type Route = { classId?: string; lessonId?: string; studentId?: string };
+type Route = { classId?: string; lessonId?: string; studentId?: string; stepId?: string };
 
 function readRoute(): Route {
-  const [classId, lessonId, studentId] = location.hash.slice(1).split("/").map(decodeURIComponent);
-  return { classId: classId || undefined, lessonId: lessonId || undefined, studentId: studentId || undefined };
+  const [classId, lessonId, studentId, stepId] = location.hash.slice(1).split("/").map(decodeURIComponent);
+  return { classId: classId || undefined, lessonId: lessonId || undefined, studentId: studentId || undefined, stepId: stepId || undefined };
 }
 
 function go(r: Route) {
-  const parts = [r.classId, r.lessonId, r.studentId].filter((p): p is string => !!p).map(encodeURIComponent);
+  const parts = [r.classId, r.lessonId, r.studentId, r.studentId && r.stepId].filter((p): p is string => !!p).map(encodeURIComponent);
   location.hash = parts.join("/");
 }
 
@@ -208,7 +209,7 @@ async function renderClass(classId: string, r: Route) {
     );
   } else {
     const report = await api<Report>("GET", `/classes/${classId}/lessons/${lesson.id}/report`);
-    body.push(progressTable(report, classId), struggles(report));
+    body.push(progressTable(report, classId), struggles(report, classId));
   }
 
   page().replaceChildren(head, tabs, ...body);
@@ -228,7 +229,7 @@ async function syncStudent(r: Route) {
   for (const row of page().querySelectorAll<HTMLElement>("tr[data-student]")) {
     row.setAttribute("aria-selected", String(row.dataset.student === r.studentId));
   }
-  if (r.classId && r.lessonId && r.studentId) await openDrawer(r.classId, r.lessonId, r.studentId);
+  if (r.classId && r.lessonId && r.studentId) await openDrawer(r.classId, r.lessonId, r.studentId, r.stepId);
   else closeDrawer();
 }
 
@@ -249,35 +250,48 @@ function joinCode(code: string) {
 
 // ---------- progress ----------
 
-/** A student who needed help on a step: three or more wrong answers and hints together. */
-const neededHelp = (s: StudentStep) => s.wrong + s.hints >= 3;
-
 const STATUS: Record<StudentStep["status"], [string, typeof Circle]> = {
   solved: ["Solved", CircleCheck],
   in_progress: ["In progress", CircleDashed],
   not_started: ["Not started", Circle],
 };
 
-function cell(s: StudentStep) {
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+function cell(s: StudentStep, open: () => void) {
   const [label, ic] = STATUS[s.status];
   const td = el("td", `cell ${s.status}${neededHelp(s) ? " help" : ""}`, el("span", "status", icon(ic)));
   if (s.wrong) td.append(el("span", "n", icon(RotateCcw), String(s.wrong)));
   if (s.hints) td.append(el("span", "n", icon(Lightbulb), String(s.hints)));
   if (s.status !== "not_started") {
-    const parts = [label, `${s.attempts} ${s.attempts === 1 ? "answer" : "answers"}`, `${s.hints} ${s.hints === 1 ? "hint" : "hints"}`, duration(s.seconds)];
-    td.dataset.tip = parts.join(" · ");
+    td.dataset.tip = [label, plural(s.attempts, "answer"), plural(s.hints, "hint"), duration(s.seconds)].join(" · ");
+    td.addEventListener("click", (e) => {
+      e.stopPropagation(); // the row opens the replay at the top; a cell opens it at this step
+      open();
+    });
   }
   return td;
 }
 
+/** The step the class had most trouble with: the most students who needed help, then the most still stuck. */
+function hardestStep(report: Report): number {
+  let best = -1;
+  report.steps.forEach((s, i) => {
+    const b = report.steps[best];
+    if (!s.neededHelp) return;
+    if (!b || s.neededHelp > b.neededHelp || (s.neededHelp === b.neededHelp && s.reached - s.solved > b.reached - b.solved)) best = i;
+  });
+  return best;
+}
+
 function progressTable(report: Report, classId: string) {
   const steps = report.lesson.steps;
+  const lessonId = report.lesson.id;
+  const hardest = hardestStep(report);
   const headRow = el(
     "tr", "",
     el("th", "student", "Student"),
-    ...steps.map((s, i) => {
-      return el("th", "step-col", el("span", "step-n", String(i + 1)), el("span", "step-t", s.title));
-    }),
+    ...steps.map((s, i) => el("th", "step-col", el("span", "step-n", String(i + 1)), el("span", "step-t", s.title))),
     el("th", "num", "Solved"),
     el("th", "num", "Active"),
   );
@@ -286,13 +300,13 @@ function progressTable(report: Report, classId: string) {
     const tr = el(
       "tr", "row",
       el("td", "student", el("span", "", st.name)),
-      ...st.steps.map(cell),
+      ...st.steps.map((s, i) => cell(s, () => go({ classId, lessonId, studentId: st.id, stepId: steps[i]!.id }))),
       el("td", "num mono", `${solved}/${steps.length}`),
       el("td", "num muted", st.lastActive ? ago(st.lastActive) : "–"),
     );
     tr.tabIndex = 0;
     tr.setAttribute("aria-label", `Open ${st.name}'s conversation`);
-    const open = () => go({ classId, lessonId: report.lesson.id, studentId: st.id });
+    const open = () => go({ classId, lessonId, studentId: st.id });
     tr.addEventListener("click", open);
     tr.addEventListener("keydown", (e) => {
       if (e.key === "Enter") open();
@@ -301,64 +315,152 @@ function progressTable(report: Report, classId: string) {
     return tr;
   });
 
+  // The class as a whole, under each step: how many solved it, and how long it usually took.
+  const total = report.students.length;
+  const footRow = el(
+    "tr", "",
+    el("td", "student muted", "Class"),
+    ...report.steps.map((s, i) => {
+      const td = el(
+        "td", i === hardest ? "foot hardest" : "foot",
+        el("span", "mono", `${s.solved}/${total}`),
+        ...(s.medianSeconds === null ? [] : [el("span", "faint mono", duration(s.medianSeconds))]),
+      );
+      td.dataset.tip = [
+        `${s.solved} of ${total} solved`,
+        s.medianSeconds === null ? null : `median ${duration(s.medianSeconds)}`,
+        `${s.neededHelp} needed help`,
+      ].filter(Boolean).join(" · ");
+      return td;
+    }),
+    el("td"),
+    el("td"),
+  );
+
   const legend = el(
     "div", "legend",
     el("span", "", icon(CircleCheck), "Solved"),
     el("span", "", icon(CircleDashed), "In progress"),
     el("span", "", icon(RotateCcw), "Wrong answers"),
     el("span", "", icon(Lightbulb), "Hints"),
-    el("span", "help-key", el("i"), "Needed help: 3+ wrong answers and hints"),
+    el("span", "help-key", el("i"), `Needed help: ${NEEDED_HELP_AT}+ wrong answers and hints`),
   );
 
   return el(
     "section", "section",
-    el("div", "section-head", el("b", "", "Progress"), el("span", "muted", "Select a student to replay their conversation")),
-    el("div", "table-wrap", el("table", "grid", el("thead", "", headRow), el("tbody", "", ...rows))),
+    el("div", "section-head", el("b", "", "Progress"), el("span", "muted", "Select a student or a step to replay their conversation")),
+    el("div", "table-wrap", el("table", "grid", el("thead", "", headRow), el("tbody", "", ...rows), el("tfoot", "", footRow))),
     legend,
   );
 }
 
 // ---------- where they struggle ----------
 
-function struggles(report: Report) {
-  const total = report.students.length;
-  return el(
-    "section", "section",
-    el("div", "section-head", el("b", "", "Where they struggle"), el("span", "muted", "Wrong answers, grouped by the feedback they got")),
-    el("div", "steps", ...report.steps.map((s, i) => stepBlock(s, i, total))),
-  );
+const MISTAKES_SHOWN = 5;
+const QUESTIONS_SHOWN = 4;
+
+/** What the teacher opened in this section; kept when the page refreshes. */
+const opened = new Set<string>();
+
+type ClassMistake = MistakeGroup & { stepIndex: number; stepId: string; picked: boolean };
+type ClassQuestion = Question & { stepIndex: number; stepId: string };
+
+function struggles(report: Report, classId: string) {
+  const scope = `${classId}/${report.lesson.id}`;
+  const replayAt = (studentId: string, stepId: string) => go({ classId, lessonId: report.lesson.id, studentId, stepId });
+
+  const mistakes: ClassMistake[] = report.steps
+    .flatMap((s, i) => s.mistakes.map((m) => ({ ...m, stepIndex: i, stepId: s.id, picked: s.answer !== "typed" })))
+    .sort((a, b) => b.students.length - a.students.length || b.answers - a.answers || a.stepIndex - b.stepIndex);
+  const questions: ClassQuestion[] = report.steps
+    .flatMap((s, i) => s.questions.map((q) => ({ ...q, stepIndex: i, stepId: s.id })))
+    .sort((a, b) => b.at.localeCompare(a.at));
+
+  const parts: HTMLElement[] = [headline(report)];
+  if (mistakes.length) {
+    parts.push(
+      el("div", "sub-head", el("span", "", "Common mistakes"), el("span", "faint", "Select one for what they wrote and who")),
+      showMore(`${scope}:mistakes`, mistakes, MISTAKES_SHOWN, (m) => mistakeRow(m, `${scope}:${m.stepId}:${m.mistake ?? ""}`, report.students.length, replayAt)),
+    );
+  }
+  if (questions.length) {
+    parts.push(
+      el("div", "sub-head", el("span", "", "Asked the tutor"), el("span", "faint", "Latest first")),
+      showMore(`${scope}:questions`, questions, QUESTIONS_SHOWN, (q) => questionRow(q, replayAt)),
+    );
+  }
+  return el("section", "section", el("div", "section-head", el("b", "", "Where they struggle")), ...parts);
 }
 
-function stepBlock(s: StepSummary, i: number, total: number) {
-  const stats = [
-    `${s.solved}/${total} solved`,
-    s.medianSeconds === null ? null : `median ${duration(s.medianSeconds)}`,
-    s.hints ? `${s.hints} ${s.hints === 1 ? "hint" : "hints"} from ${s.studentsUsingHints} ${s.studentsUsingHints === 1 ? "student" : "students"}` : null,
-  ].filter(Boolean);
+/** One plain sentence: where the class had the most trouble. */
+function headline(report: Report) {
+  const line = el("p", "headline");
+  const i = hardestStep(report);
+  const s = report.steps[i];
+  if (!report.steps.some((x) => x.reached)) line.append(el("span", "muted", "No one has started this lesson yet."));
+  else if (!s) line.append("No one has needed much help so far.");
+  else {
+    line.append(
+      `Most trouble on step ${i + 1}, `,
+      el("b", "", s.title),
+      `: ${s.neededHelp} of the ${plural(s.reached, "student")} who reached it needed help.`,
+    );
+  }
+  return line;
+}
 
-  const groups = s.wrongAnswers.length
-    ? s.wrongAnswers.map((g) => {
-        const feedback = el("p", g.feedback ? "fb" : "fb none");
-        setTex(feedback, g.feedback ?? "No matching misconception");
-        const bar = el("span", "bar", el("i"));
-        (bar.firstChild as HTMLElement).style.width = `${(g.students / Math.max(total, 1)) * 100}%`;
-        return el(
-          "div", "group",
-          bar,
-          el("span", "group-n", `${g.students} ${g.students === 1 ? "student" : "students"}`),
-          el(
-            "div", "group-body",
-            feedback,
-            el("div", s.answer === "typed" ? "inputs mono" : "inputs", ...g.inputs.map((inp) => el("span", "input", inp.text, ...(inp.count > 1 ? [el("em", "", `×${inp.count}`)] : [])))),
-          ),
-        );
-      })
-    : [el("p", "faint none-yet", !s.reached ? "No one has reached this step yet." : s.answer === "scene" ? "Answered in the scene." : "No wrong answers.")];
+/** The first `shown` items, and a button for the rest. */
+function showMore<T>(key: string, items: T[], shown: number, render: (item: T) => HTMLElement) {
+  const list = el("div", "list", ...items.slice(0, opened.has(key) ? items.length : shown).map(render));
+  if (items.length > shown && !opened.has(key)) {
+    const more = button(`Show all ${items.length}`, "more", () => {
+      opened.add(key);
+      more.remove();
+      list.append(...items.slice(shown).map(render));
+    });
+    list.append(more);
+  }
+  return list;
+}
 
-  return el(
-    "div", "step",
-    el("div", "step-head", el("span", "step-n", String(i + 1)), el("b", "", s.title), el("span", "stats", stats.join("  ·  "))),
-    ...groups,
+const firstNames = (students: { name: string }[]) => students.map((s) => s.name.split(" ")[0]).join(", ");
+
+function mistakeRow(m: ClassMistake, key: string, total: number, replayAt: (studentId: string, stepId: string) => void) {
+  const name = el("span", m.mistake ? "m-name" : "m-name other");
+  setTex(name, m.mistake ?? "Other wrong answers");
+  const bar = el("span", "bar", el("i"));
+  (bar.firstChild as HTMLElement).style.width = `${(m.students.length / Math.max(total, 1)) * 100}%`;
+
+  const head = button(
+    el("span", "m-line", bar, el("span", "m-n", String(m.students.length)), name, el("span", "m-step", `Step ${m.stepIndex + 1}`), el("span", "m-who", firstNames(m.students)), icon(ChevronRight)),
+    "m-head",
+    () => {
+      const open = head.getAttribute("aria-expanded") !== "true";
+      head.setAttribute("aria-expanded", String(open));
+      if (open) opened.add(key);
+      else opened.delete(key);
+    },
+  );
+  head.setAttribute("aria-expanded", String(opened.has(key)));
+
+  const feedback = el("dd");
+  if (m.feedback) setTex(feedback, m.feedback);
+  const detail = el(
+    "dl", "m-detail",
+    el("dt", "", m.picked ? "Picked" : "Wrote"),
+    el("dd", m.picked ? "inputs" : "inputs mono", ...m.inputs.map((inp) => el("span", "input", inp.text, ...(inp.count > 1 ? [el("em", "", `×${inp.count}`)] : [])))),
+    ...(m.feedback ? [el("dt", "", "Lesson replied"), feedback] : []),
+    el("dt", "", "Students"),
+    el("dd", "who", ...m.students.map((s) => button(s.name, "link", () => replayAt(s.id, m.stepId)))),
+  );
+  return el("div", "mistake", head, detail);
+}
+
+function questionRow(q: ClassQuestion, replayAt: (studentId: string, stepId: string) => void) {
+  return button(
+    el("span", "q-line", el("span", "q-text", `“${q.text}”`), el("span", "q-who", `${q.name} · step ${q.stepIndex + 1}`), el("span", "q-when", ago(q.at))),
+    "q-row",
+    () => replayAt(q.studentId, q.stepId),
   );
 }
 
@@ -371,9 +473,9 @@ function closeDrawer() {
   delete drawer().dataset.open;
 }
 
-async function openDrawer(classId: string, lessonId: string, studentId: string) {
+async function openDrawer(classId: string, lessonId: string, studentId: string, stepId?: string) {
   const key = `${classId}/${lessonId}/${studentId}`;
-  if (drawerFor === key) return;
+  if (drawerFor === key) return showStep(lessonId, stepId);
   drawerFor = key;
   const { student, sessions } = await api<{ student: { name: string; email: string }; sessions: ReplaySession[] }>(
     "GET", `/classes/${classId}/lessons/${lessonId}/students/${studentId}/replay`,
@@ -391,6 +493,20 @@ async function openDrawer(classId: string, lessonId: string, studentId: string) 
     thread,
   );
   drawer().dataset.open = "";
+  showStep(lessonId, stepId);
+}
+
+/** Scrolls the replay to where the student first reached a step. */
+function showStep(lessonId: string, stepId: string | undefined) {
+  const index = catalog.find((l) => l.id === lessonId)?.steps.findIndex((s) => s.id === stepId) ?? -1;
+  const divider = index < 0 ? null : drawer().querySelector<HTMLElement>(`.divider[data-step="${index}"]`);
+  const thread = divider?.closest<HTMLElement>(".replay");
+  if (!divider || !thread) return;
+  const top = thread.scrollTop + divider.getBoundingClientRect().top - thread.getBoundingClientRect().top - 16;
+  thread.scrollTo({ top, behavior: thread.scrollTop ? "smooth" : "instant" });
+  delete divider.dataset.flash;
+  void divider.offsetWidth; // restart the animation
+  divider.dataset.flash = "";
 }
 
 const TONE: Record<"hint" | "wrong" | "right", [string, typeof Check]> = {
@@ -408,7 +524,9 @@ function replaySession(s: ReplaySession, n: number): HTMLElement[] {
   let lastTutor = false;
   for (const item of s.items) {
     if (item.kind === "step") {
-      out.push(el("div", "divider", `Step ${item.index + 1}`, " · ", el("b", "", item.title), el("span", "time", clock(item.at))));
+      const divider = el("div", "divider", `Step ${item.index + 1}`, " · ", el("b", "", item.title), el("span", "time", clock(item.at)));
+      divider.dataset.step = String(item.index);
+      out.push(divider);
       lastTutor = false;
     } else if (item.kind === "learner") {
       out.push(el("div", `msg learner${item.mono ? " mono" : ""}`, item.text));

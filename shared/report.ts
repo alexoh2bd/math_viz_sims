@@ -39,15 +39,21 @@ export type StudentRow = {
   lastActive: string | null;
 };
 
-/** Wrong answers that got the same feedback, i.e. the same misconception. */
-export type WrongAnswerGroup = {
-  /** The feedback shown (inline TeX), or null when no misconception matched. */
+/** Wrong answers that are the same mistake. */
+export type MistakeGroup = {
+  /** The lesson's name for the mistake (inline TeX), or null for wrong answers the lesson doesn't name. */
+  mistake: string | null;
+  /** What the lesson replied to it (inline TeX), or null. */
   feedback: string | null;
   answers: number;
-  students: number;
+  /** Who made it, in roster order. */
+  students: { id: string; name: string }[];
   /** What students actually typed or picked, most common first. */
   inputs: { text: string; count: number }[];
 };
+
+/** Something a student said to the tutor that wasn't an answer: a question, a thought. */
+export type Question = { studentId: string; name: string; text: string; at: string };
 
 export type StepSummary = {
   id: string;
@@ -60,8 +66,13 @@ export type StepSummary = {
   medianSeconds: number | null;
   hints: number;
   studentsUsingHints: number;
+  /** Students who needed help on the step; see neededHelp. */
+  neededHelp: number;
   wrong: number;
-  wrongAnswers: WrongAnswerGroup[];
+  /** Most students first. */
+  mistakes: MistakeGroup[];
+  /** In the order they were asked. */
+  questions: Question[];
 };
 
 export type Report = {
@@ -77,6 +88,10 @@ export type ReportStudent = { id: string; name: string; email: string };
  * student who walks away mid-step doesn't look like they struggled for an hour.
  */
 export const IDLE_CAP_MS = 3 * 60_000;
+
+/** A student needed help on a step when their wrong answers and hints add up to this. */
+export const NEEDED_HELP_AT = 3;
+export const neededHelp = (s: StudentStep) => s.wrong + s.hints >= NEEDED_HELP_AT;
 
 /** Shown in the lesson when a wrong answer matches no misconception (client/src/main.ts). */
 export const GENERIC_WRONG = "Try again, or ask for a hint.";
@@ -97,13 +112,31 @@ function shownInput(step: Step, input: string): { text: string; mono: boolean } 
   return { text: input, mono: true };
 }
 
+/**
+ * Which of the lesson's known mistakes a wrong answer was. The log records the
+ * feedback the learner was shown, so a misconception is recognised by its
+ * feedback; a choice by the option picked.
+ */
+function identifyMistake(step: Step, input: string, shownFeedback: string | null): { mistake: string | null; feedback: string | null } {
+  const a = step.answer;
+  if (a.kind === "choice") {
+    const option = a.options.find((o) => o.id === input);
+    if (option) return { mistake: option.mistake ?? `Picks “${option.label}”`, feedback: option.feedback ?? null };
+  } else if (a.kind === "expression" || a.kind === "number") {
+    const m = a.misconceptions?.find((x) => x.feedback === shownFeedback);
+    if (m) return { mistake: m.mistake, feedback: m.feedback };
+  }
+  return { mistake: null, feedback: null };
+}
+
 // ---------- report ----------
 
-type Tally = StudentStep & { wrongInputs: { feedback: string | null; text: string }[] };
+type WrongInput = { mistake: string | null; feedback: string | null; text: string };
+type Tally = StudentStep & { wrongInputs: WrongInput[]; questions: { text: string; at: string }[] };
 
 function tallyStudent(lesson: Lesson, events: LoggedEvent[]): { tallies: Map<string, Tally>; lastActive: string | null } {
   const tallies = new Map<string, Tally>(
-    lesson.steps.map((s) => [s.id, { status: "not_started", attempts: 0, wrong: 0, hints: 0, seconds: 0, wrongInputs: [] }]),
+    lesson.steps.map((s) => [s.id, { status: "not_started", attempts: 0, wrong: 0, hints: 0, seconds: 0, wrongInputs: [], questions: [] }]),
   );
   const open = (stepId: string | null) => {
     const t = stepId ? tallies.get(stepId) : undefined;
@@ -137,8 +170,12 @@ function tallyStudent(lesson: Lesson, events: LoggedEvent[]): { tallies: Map<str
       if (p.ok !== true) {
         t.wrong++;
         const step = lesson.steps.find((x) => x.id === stepId)!;
-        t.wrongInputs.push({ feedback: str(p, "feedback"), text: shownInput(step, str(p, "input") ?? "").text });
+        const input = str(p, "input") ?? "";
+        t.wrongInputs.push({ ...identifyMistake(step, input, str(p, "feedback")), text: shownInput(step, input).text });
       }
+    } else if (e.kind === "ask") {
+      const text = str(p, "text")?.trim();
+      if (text) t.questions.push({ text, at: e.at });
     } else if (e.kind === "hint") {
       t.hints++;
     } else if (e.kind === "step_solved") {
@@ -158,11 +195,12 @@ function median(xs: number[]): number | null {
 /** Inputs that differ only in spacing are the same answer. */
 const inputKey = (s: string) => s.replace(/\s+/g, "");
 
-function groupWrongAnswers(perStudent: { studentId: string; feedback: string | null; text: string }[]): WrongAnswerGroup[] {
-  const groups = new Map<string | null, { answers: number; students: Set<string>; inputs: Map<string, { text: string; count: number }> }>();
+function groupMistakes(roster: ReportStudent[], perStudent: (WrongInput & { studentId: string })[]): MistakeGroup[] {
+  type Group = { feedback: string | null; answers: number; students: Set<string>; inputs: Map<string, { text: string; count: number }> };
+  const groups = new Map<string | null, Group>();
   for (const w of perStudent) {
-    const g = groups.get(w.feedback) ?? { answers: 0, students: new Set(), inputs: new Map() };
-    groups.set(w.feedback, g);
+    const g = groups.get(w.mistake) ?? { feedback: w.feedback, answers: 0, students: new Set(), inputs: new Map() };
+    groups.set(w.mistake, g);
     g.answers++;
     g.students.add(w.studentId);
     const key = inputKey(w.text);
@@ -171,13 +209,14 @@ function groupWrongAnswers(perStudent: { studentId: string; feedback: string | n
     input.count++;
   }
   return [...groups]
-    .map(([feedback, g]) => ({
-      feedback,
+    .map(([mistake, g]) => ({
+      mistake,
+      feedback: g.feedback,
       answers: g.answers,
-      students: g.students.size,
+      students: roster.filter((s) => g.students.has(s.id)).map((s) => ({ id: s.id, name: s.name })),
       inputs: [...g.inputs.values()].sort((a, b) => b.count - a.count).slice(0, MAX_INPUTS),
     }))
-    .sort((a, b) => b.students - a.students || b.answers - a.answers);
+    .sort((a, b) => b.students.length - a.students.length || b.answers - a.answers);
 }
 
 /** Per-student, per-step progress and where the class goes wrong, for one lesson. */
@@ -193,13 +232,13 @@ export function buildReport(lesson: Lesson, students: ReportStudent[], events: L
     email: student.email,
     lastActive,
     steps: lesson.steps.map((step) => {
-      const { wrongInputs: _, ...cell } = tallies.get(step.id)!;
+      const { wrongInputs: _, questions: __, ...cell } = tallies.get(step.id)!;
       return { ...cell, seconds: Math.round(cell.seconds) };
     }),
   }));
 
   const steps: StepSummary[] = lesson.steps.map((step) => {
-    const cells = tallied.map(({ student, tallies }) => ({ studentId: student.id, t: tallies.get(step.id)! }));
+    const cells = tallied.map(({ student, tallies }) => ({ student, t: tallies.get(step.id)! }));
     const solved = cells.filter((c) => c.t.status === "solved");
     return {
       id: step.id,
@@ -210,8 +249,12 @@ export function buildReport(lesson: Lesson, students: ReportStudent[], events: L
       medianSeconds: median(solved.map((c) => Math.round(c.t.seconds))),
       hints: cells.reduce((n, c) => n + c.t.hints, 0),
       studentsUsingHints: cells.filter((c) => c.t.hints > 0).length,
+      neededHelp: cells.filter((c) => neededHelp(c.t)).length,
       wrong: cells.reduce((n, c) => n + c.t.wrong, 0),
-      wrongAnswers: groupWrongAnswers(cells.flatMap((c) => c.t.wrongInputs.map((w) => ({ studentId: c.studentId, ...w })))),
+      mistakes: groupMistakes(students, cells.flatMap((c) => c.t.wrongInputs.map((w) => ({ studentId: c.student.id, ...w })))),
+      questions: cells
+        .flatMap((c) => c.t.questions.map((q) => ({ studentId: c.student.id, name: c.student.name, ...q })))
+        .sort((a, b) => a.at.localeCompare(b.at)),
     };
   });
 

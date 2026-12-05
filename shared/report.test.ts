@@ -14,10 +14,10 @@ const cubicSwirl: Lesson = {
         kind: "choice",
         correct: "edge",
         options: [
-          { id: "centre", label: "Near the centre", feedback: "It barely turns at the centre." },
+          { id: "centre", label: "Near the centre", feedback: "It barely turns at the centre.", mistake: "Thinks it spins fastest at the centre" },
           { id: "edge", label: "Near the edge" },
-          { id: "same", label: "The same everywhere", feedback: "Compare the middle with the edge." },
-          { id: "none", label: "They don't spin", feedback: "Watch a wheel near the circle." },
+          { id: "same", label: "The same everywhere", feedback: "Compare the middle with the edge.", mistake: "Thinks the spin is the same everywhere" },
+          { id: "none", label: "They don't spin", feedback: "Watch a wheel near the circle.", mistake: "Thinks the wheels don't spin" },
         ],
       },
     },
@@ -89,22 +89,47 @@ describe("buildReport", () => {
   });
 
   it("summarises each step across the class", () => {
-    expect(step("spin")).toMatchObject({ reached: 2, solved: 1, medianSeconds: 60, hints: 1, studentsUsingHints: 1, wrong: 3 });
-    expect(step("walk")).toMatchObject({ reached: 0, solved: 0, medianSeconds: null, wrongAnswers: [] });
+    expect(step("spin")).toMatchObject({ reached: 2, solved: 1, medianSeconds: 60, hints: 1, studentsUsingHints: 1, neededHelp: 1, wrong: 3 });
+    expect(step("walk")).toMatchObject({ reached: 0, solved: 0, medianSeconds: null, neededHelp: 0, mistakes: [], questions: [] });
   });
 
-  it("groups wrong answers by the feedback they got, most common first", () => {
-    const groups = step("spin").wrongAnswers;
-    expect(groups[0]).toEqual({ feedback: feedbackFor("spin", "centre"), answers: 2, students: 2, inputs: [{ text: "Near the centre", count: 2 }] });
-    expect(groups.map((g) => g.feedback)).toEqual([feedbackFor("spin", "centre"), feedbackFor("spin", "same")]);
+  it("names each wrong choice's mistake and who made it, most students first", () => {
+    const groups = step("spin").mistakes;
+    expect(groups[0]).toEqual({
+      mistake: "Thinks it spins fastest at the centre",
+      feedback: feedbackFor("spin", "centre"),
+      answers: 2,
+      students: [{ id: "ana", name: "Ana" }, { id: "ben", name: "Ben" }],
+      inputs: [{ text: "Near the centre", count: 2 }],
+    });
+    expect(groups.map((g) => g.mistake)).toEqual(["Thinks it spins fastest at the centre", "Thinks the spin is the same everywhere"]);
   });
 
-  it("treats inputs that differ only in spacing as one answer", () => {
+  it("recognises a typed misconception by the feedback it got, and groups the rest as unnamed", () => {
+    const sign = cubicSwirl.steps[1]!.answer;
+    if (sign.kind !== "expression") throw new Error("curl is an expression step");
+    const slip = sign.misconceptions![0]!;
     const l = logOf();
-    l.add("ana", "s", 0, "answer", { step: "curl", input: "x + y", ok: false, feedback: null });
-    l.add("ben", "t", 0, "answer", { step: "curl", input: "x+y", ok: false, feedback: null });
-    const groups = buildReport(cubicSwirl, [ana, ben], l.events).steps[1]!.wrongAnswers;
-    expect(groups).toEqual([{ feedback: null, answers: 2, students: 2, inputs: [{ text: "x + y", count: 2 }] }]);
+    l.add("ana", "s", 0, "answer", { step: "curl", input: "3x^2 - 3y^2", ok: false, feedback: slip.feedback, reply: "feedback" });
+    l.add("ben", "t", 0, "answer", { step: "curl", input: "3x^2-3y^2", ok: false, feedback: slip.feedback, reply: "tutor" });
+    l.add("ana", "s", 5, "answer", { step: "curl", input: "x + y", ok: false, feedback: null });
+    l.add("ben", "t", 5, "answer", { step: "curl", input: "x+y", ok: false, feedback: null });
+    const groups = buildReport(cubicSwirl, [ana, ben], l.events).steps[1]!.mistakes;
+    expect(groups.map((g) => [g.mistake, g.feedback, g.answers, g.inputs])).toEqual([
+      [slip.mistake, slip.feedback, 2, [{ text: "3x^2 - 3y^2", count: 2 }]],
+      [null, null, 2, [{ text: "x + y", count: 2 }]],
+    ]);
+  });
+
+  it("collects what students asked the tutor on each step, until they solved it", () => {
+    const l = logOf();
+    l.add("ben", "b", 0, "step_enter", { step: "curl" });
+    l.add("ben", "b", 10, "ask", { step: "curl", text: "why is it minus?" });
+    l.add("ana", "a", 20, "ask", { step: "curl", text: " what's a curl " });
+    l.add("ana", "a", 30, "step_solved", { step: "curl" });
+    l.add("ana", "a", 40, "ask", { step: "curl", text: "cool" });
+    const q = buildReport(cubicSwirl, [ana, ben], l.events).steps[1]!.questions;
+    expect(q.map(({ name, text }) => [name, text])).toEqual([["Ben", "why is it minus?"], ["Ana", "what's a curl"]]);
   });
 
   it("ignores events of students outside the roster and steps the lesson doesn't have", () => {
