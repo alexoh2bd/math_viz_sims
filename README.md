@@ -43,3 +43,15 @@ Routes: `GET /api/chatgpt/login` (`?consent=1` asks again for plan usage after a
 `server/index.ts` gives the tutor (`server/tutor.ts`) one `TutorModel`: `server/chatgpt-model.ts` for `TUTOR_PROVIDER=chatgpt`, otherwise `server/openrouter.ts`. Both take chat-completions messages and tools and stream text back. On ChatGPT, requests go to `https://api.openai.com/v1/responses`; the default model is `gpt-6-luna` at reasoning effort `low`, and `GET /api/chatgpt/models` lists what the signed-in account can use. The sign-in button only shows when `TUTOR_PROVIDER=chatgpt`.
 
 Failures throw `ChatGptPlanError` with OpenAI's `code`. On `subscription_sharing_usage_limit_exceeded`, pause and point the learner to **Manage usage**; plan errors never fall back to another billing path on their own.
+
+## Teachers and students
+
+- `/teacher.html`: teachers sign up, create classes, assign lessons and share a join code (or the link `/learn.html?join=CODE`). For each class and lesson: every student × step (solved / in progress, wrong answers, hints, time), the class's wrong answers grouped by the misconception feedback they got, and any student's conversation replayed from the log.
+- `/learn.html`: students sign up or sign in, join classes, and open their assigned lessons. A signed-in student's lesson sessions are theirs; signed-out play is still logged, anonymously.
+- Accounts are email + password (scrypt), with an httpOnly session cookie. Everything lives in the same SQLite file (`server/db.ts`). The report is computed from the event log in `shared/report.ts`.
+
+To see the dashboard with data, seed a demo class (run once per database), then sign in as `teacher@demo.test` / `demo-password`:
+
+```bash
+node --import tsx server/seed.ts
+```

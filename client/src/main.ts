@@ -1,6 +1,6 @@
 import { ArrowRight, ArrowUp, Box, Check, createElement, Disc3, Eraser, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
 import { checkAnswer } from "../../shared/answer.ts";
-import type { Layer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
+import type { CheckResult, Layer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
 import { cubicSwirl } from "../../shared/lessons/cubic-swirl.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
@@ -307,9 +307,7 @@ compose.addEventListener("submit", (e) => {
     void askTheTutor({ fallback: r?.feedback });
     return;
   }
-  log("answer", { step: step.id, input: text, ok: r.ok, feedback: r.feedback ?? null });
-  if (r.ok) markSolved(step);
-  else wrong(r.feedback);
+  judge(step, text, r);
 });
 
 /** Checks typed or spoken text as an answer; "three pi over two" counts as much as "3pi/2". */
@@ -323,20 +321,29 @@ function readAnswer(step: Step, text: string) {
 /** A choice picked from the chips. */
 function submit(step: Step, input: string) {
   const r = checkAnswer(step.answer, input, scene.state);
-  log("answer", { step: step.id, input, ok: r.ok, feedback: r.feedback ?? null });
-  if (r.ok) markSolved(step);
-  else wrong(r.feedback);
+  judge(step, input, r);
   return r;
 }
 
 /** After this many wrong answers on a step, the tutor takes over from the lesson's set feedback and changes tack. */
 const STUCK_AFTER = 3;
 
-/** A wrong answer: the lesson's own feedback for a known mistake, otherwise (or once stuck) the tutor helps find the slip. */
-function wrong(feedback: string | undefined) {
+/**
+ * Logs an answer and replies to it. A wrong answer gets the lesson's own
+ * feedback for a known mistake, otherwise (or once stuck) the tutor helps find
+ * the slip. The log says which, so the teacher's replay shows what the learner saw.
+ */
+function judge(step: Step, input: string, r: CheckResult) {
+  if (r.ok) {
+    log("answer", { step: step.id, input, ok: true, feedback: null });
+    markSolved(step);
+    return;
+  }
   tries += 1;
-  if (feedback && tries < STUCK_AFTER) tutorSays(feedback, { tone: "wrong" });
-  else void askTheTutor({ wrongAnswer: true, fallback: feedback ?? "Not quite. Try again, or ask for a hint." });
+  const byTutor = !r.feedback || tries >= STUCK_AFTER;
+  log("answer", { step: step.id, input, ok: false, feedback: r.feedback ?? null, reply: byTutor ? "tutor" : "feedback" });
+  if (byTutor) void askTheTutor({ wrongAnswer: true, fallback: r.feedback ?? "Not quite. Try again, or ask for a hint." });
+  else tutorSays(r.feedback!, { tone: "wrong" });
   delete compose.dataset.shake;
   void compose.offsetWidth; // restart the animation
   compose.dataset.shake = "";

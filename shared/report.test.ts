@@ -1,0 +1,150 @@
+import { describe, expect, it } from "vitest";
+import { cubicSwirl } from "./lessons/cubic-swirl.ts";
+import { buildReplay, buildReport, GENERIC_WRONG, IDLE_CAP_MS, type LoggedEvent } from "./report.ts";
+
+const ana = { id: "ana", name: "Ana", email: "ana@example.com" };
+const ben = { id: "ben", name: "Ben", email: "ben@example.com" };
+const cy = { id: "cy", name: "Cy", email: "cy@example.com" };
+
+/** Builds a log: each call appends one event `seconds` after the start. */
+function logOf() {
+  const events: LoggedEvent[] = [];
+  const t0 = Date.parse("2026-12-01T10:00:00Z");
+  return {
+    events,
+    add(userId: string, sessionId: string, seconds: number, kind: string, payload: Record<string, unknown> = {}) {
+      events.push({ seq: events.length + 1, sessionId, userId, at: new Date(t0 + seconds * 1000).toISOString(), kind, payload });
+    },
+  };
+}
+
+const feedbackFor = (stepId: string, optionId: string) => {
+  const a = cubicSwirl.steps.find((s) => s.id === stepId)!.answer;
+  return a.kind === "choice" ? a.options.find((o) => o.id === optionId)!.feedback! : "";
+};
+
+describe("buildReport", () => {
+  const log = logOf();
+  // Ana: two wrong picks and a hint on step 1, then solves it; one sign slip on step 2, then solves it.
+  log.add("ana", "a1", 0, "step_enter", { step: "spin" });
+  log.add("ana", "a1", 20, "answer", { step: "spin", input: "centre", ok: false, feedback: feedbackFor("spin", "centre") });
+  log.add("ana", "a1", 30, "hint", { step: "spin", n: 1 });
+  log.add("ana", "a1", 50, "answer", { step: "spin", input: "same", ok: false, feedback: feedbackFor("spin", "same") });
+  log.add("ana", "a1", 60, "answer", { step: "spin", input: "edge", ok: true, feedback: null });
+  log.add("ana", "a1", 60, "step_solved", { step: "spin", hints: 1 });
+  log.add("ana", "a1", 70, "step_enter", { step: "curl" });
+  log.add("ana", "a1", 100, "answer", { step: "curl", input: "3x^2 - 3y^2", ok: false, feedback: "Check the sign" });
+  log.add("ana", "a1", 130, "answer", { step: "curl", input: "3x^2+3y^2", ok: true, feedback: null });
+  log.add("ana", "a1", 130, "step_solved", { step: "curl", hints: 0 });
+  // Ana starts over later: replaying a solved step doesn't change her numbers.
+  log.add("ana", "a2", 5000, "step_enter", { step: "spin" });
+  log.add("ana", "a2", 5010, "answer", { step: "spin", input: "none", ok: false, feedback: feedbackFor("spin", "none") });
+  // Ben: picks the centre on step 1, types an unmatched answer elsewhere, and walks away for an hour.
+  log.add("ben", "b1", 0, "step_enter", { step: "spin" });
+  log.add("ben", "b1", 40, "answer", { step: "spin", input: "centre", ok: false, feedback: feedbackFor("spin", "centre") });
+  log.add("ben", "b1", 3640, "scene", { kind: "probe" });
+  // Cy never opened the lesson.
+
+  const report = buildReport(cubicSwirl, [ana, ben, cy], log.events);
+  const row = (id: string) => report.students.find((s) => s.id === id)!;
+  const step = (id: string) => report.steps.find((s) => s.id === id)!;
+
+  it("gives each student a status per step", () => {
+    expect(row("ana").steps.map((s) => s.status)).toEqual(["solved", "solved", "not_started", "not_started", "not_started"]);
+    expect(row("ben").steps.map((s) => s.status)).toEqual(["in_progress", "not_started", "not_started", "not_started", "not_started"]);
+    expect(row("cy").steps.every((s) => s.status === "not_started")).toBe(true);
+    expect(row("cy").lastActive).toBeNull();
+  });
+
+  it("counts attempts, wrong answers and hints up to the first solve", () => {
+    expect(row("ana").steps[0]).toMatchObject({ attempts: 3, wrong: 2, hints: 1, seconds: 60 });
+    expect(row("ana").steps[1]).toMatchObject({ attempts: 2, wrong: 1, hints: 0, seconds: 60 });
+  });
+
+  it("caps idle time between events", () => {
+    expect(row("ben").steps[0]!.seconds).toBe(40 + IDLE_CAP_MS / 1000);
+  });
+
+  it("summarises each step across the class", () => {
+    expect(step("spin")).toMatchObject({ reached: 2, solved: 1, medianSeconds: 60, hints: 1, studentsUsingHints: 1, wrong: 3 });
+    expect(step("walk")).toMatchObject({ reached: 0, solved: 0, medianSeconds: null, wrongAnswers: [] });
+  });
+
+  it("groups wrong answers by the feedback they got, most common first", () => {
+    const groups = step("spin").wrongAnswers;
+    expect(groups[0]).toEqual({ feedback: feedbackFor("spin", "centre"), answers: 2, students: 2, inputs: [{ text: "Near the centre", count: 2 }] });
+    expect(groups.map((g) => g.feedback)).toEqual([feedbackFor("spin", "centre"), feedbackFor("spin", "same")]);
+  });
+
+  it("treats inputs that differ only in spacing as one answer", () => {
+    const l = logOf();
+    l.add("ana", "s", 0, "answer", { step: "curl", input: "x + y", ok: false, feedback: null });
+    l.add("ben", "t", 0, "answer", { step: "curl", input: "x+y", ok: false, feedback: null });
+    const groups = buildReport(cubicSwirl, [ana, ben], l.events).steps[1]!.wrongAnswers;
+    expect(groups).toEqual([{ feedback: null, answers: 2, students: 2, inputs: [{ text: "x + y", count: 2 }] }]);
+  });
+
+  it("ignores events of students outside the roster and steps the lesson doesn't have", () => {
+    const l = logOf();
+    l.add("stranger", "s", 0, "step_enter", { step: "spin" });
+    l.add("ana", "a", 0, "step_enter", { step: "gone" });
+    const r = buildReport(cubicSwirl, [ana], l.events);
+    expect(r.students.map((s) => s.id)).toEqual(["ana"]);
+    expect(r.steps.every((s) => s.reached === 0)).toBe(true);
+  });
+});
+
+describe("buildReplay", () => {
+  it("rebuilds the conversation in order, session by session", () => {
+    const log = logOf();
+    log.add("ana", "a1", 0, "step_enter", { step: "spin" });
+    log.add("ana", "a1", 10, "answer", { step: "spin", input: "centre", ok: false, feedback: feedbackFor("spin", "centre") });
+    log.add("ana", "a1", 15, "hint", { step: "spin", n: 1 });
+    log.add("ana", "a1", 20, "scene", { kind: "probe" });
+    log.add("ana", "a1", 30, "answer", { step: "spin", input: "edge", ok: true, feedback: null });
+    log.add("ana", "a1", 30, "step_solved", { step: "spin" });
+    log.add("ana", "a1", 40, "step_enter", { step: "curl" });
+    log.add("ana", "a1", 50, "answer", { step: "curl", input: "x+y", ok: false, feedback: null });
+    log.add("ana", "a2", 900, "step_enter", { step: "spin" });
+
+    const [first, second] = buildReplay(cubicSwirl, log.events);
+    const spin = cubicSwirl.steps[0]!;
+    const curl = cubicSwirl.steps[1]!;
+    expect(first!.items.map(({ at: _, ...item }) => item)).toEqual([
+      { kind: "tutor", text: [cubicSwirl.problem] },
+      { kind: "step", index: 0, title: spin.title },
+      { kind: "tutor", text: [spin.prompt] },
+      { kind: "learner", text: "Near the centre", mono: false },
+      { kind: "tutor", tone: "wrong", text: [feedbackFor("spin", "centre")] },
+      { kind: "tutor", tone: "hint", text: [spin.hints[0]] },
+      { kind: "learner", text: "Near the edge", mono: false },
+      { kind: "tutor", tone: "right", text: [spin.insight] },
+      { kind: "step", index: 1, title: curl.title },
+      { kind: "tutor", text: [curl.prompt] },
+      { kind: "learner", text: "x+y", mono: true },
+      { kind: "tutor", tone: "wrong", text: [GENERIC_WRONG] },
+    ]);
+    expect(second!.id).toBe("a2");
+    expect(second!.startedAt).toBe(log.events.at(-1)!.at);
+  });
+
+  it("includes the conversation with the tutor model: questions, scene tasks, and its replies to wrong answers", () => {
+    const log = logOf();
+    log.add("ana", "a1", 0, "step_enter", { step: "curl" });
+    log.add("ana", "a1", 5, "ask", { step: "curl", text: "why the minus sign?" });
+    log.add("ana", "a1", 7, "tutor", { step: "curl", reply: "What is $\\partial P/\\partial y$?", actions: [], nudge: null, ok: true });
+    log.add("ana", "a1", 9, "task_done", { step: "curl", task: {}, did: "Dropped a wheel 0.12 from the centre; it spins at 0.04" });
+    log.add("ana", "a1", 20, "answer", { step: "curl", input: "6x", ok: false, feedback: null, reply: "tutor" });
+    log.add("ana", "a1", 22, "tutor", { step: "curl", reply: "Try one term at a time.", actions: [], nudge: null, ok: true });
+    log.add("ana", "a1", 30, "tutor", { step: "curl", reply: "", actions: [], nudge: "idle", ok: false });
+
+    const [session] = buildReplay(cubicSwirl, log.events);
+    expect(session!.items.slice(3).map(({ at: _, ...item }) => item)).toEqual([
+      { kind: "learner", text: "why the minus sign?", mono: false },
+      { kind: "tutor", text: ["What is $\\partial P/\\partial y$?"] },
+      { kind: "learner", text: "(in the scene) Dropped a wheel 0.12 from the centre; it spins at 0.04", mono: false },
+      { kind: "learner", text: "6x", mono: true },
+      { kind: "tutor", text: ["Try one term at a time."] },
+    ]);
+  });
+});

@@ -4,6 +4,8 @@ import { Hono } from "hono";
 import { createChatGptAuth } from "./chatgpt-auth.ts";
 import { createChatGptModel } from "./chatgpt-model.ts";
 import { chatgptRoutes, tutorProvider } from "./chatgpt-routes.ts";
+import { apiRoutes } from "./api.ts";
+import { currentUser } from "./auth.ts";
 import { openDb } from "./db.ts";
 import { createTts } from "./tts.ts";
 import { createStt } from "./stt.ts";
@@ -28,6 +30,7 @@ const transcribe = createStt({ apiKey: process.env.ELEVENLABS_API_KEY });
 const speak = createTts({ apiKey: process.env.ELEVENLABS_API_KEY, cacheDir: process.env.TTS_CACHE_DIR ?? "data/tts" });
 
 const app = new Hono();
+app.route("/api", apiRoutes(db));
 
 app.route("/api/chatgpt", chatgptRoutes(chatgptAuth));
 
@@ -50,8 +53,8 @@ app.post("/api/sessions", async (c) => {
     return c.json({ error: "learnerId and lessonId are required" }, 400);
   }
   const id = randomUUID();
-  db.prepare("INSERT INTO sessions (id, learner_id, lesson_id, started_at) VALUES (?, ?, ?, ?)").run(
-    id, body.learnerId, body.lessonId, new Date().toISOString(),
+  db.prepare("INSERT INTO sessions (id, learner_id, user_id, lesson_id, started_at) VALUES (?, ?, ?, ?, ?)").run(
+    id, body.learnerId, currentUser(db, c)?.id ?? null, body.lessonId, new Date().toISOString(),
   );
   return c.json({ id });
 });
