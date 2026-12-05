@@ -139,6 +139,7 @@ describe("tutor", () => {
     expect((await tutor(null)).status).toBe(400);
     expect((await tutor(turn({ nudge: "bored" as never }))).status).toBe(400);
     expect((await tutor(turn({ provider: "gemini" as never }))).status).toBe(400);
+    expect((await tutor(turn({ notTheAnswer: { note: "hm" } as never }))).status).toBe(400);
     expect((await tutor(turn({ provider: "chatgpt" }))).status).toBe(503);
     expect((await createTutor({ models: {} })(turn())).status).toBe(503);
   });
@@ -154,9 +155,22 @@ describe("the tutor's instructions", () => {
     expect(done).toContain("you may discuss it freely");
   });
 
-  test("say when the last message was a wrong answer", () => {
-    expect(systemPrompt(cubicSwirl, turn({ wrongAnswer: true }))).toContain("marked it wrong");
+  test("say when the last message was a wrong answer to the step", () => {
+    const wrong = systemPrompt(cubicSwirl, turn({ notTheAnswer: { counted: true, note: "Check the sign." } }));
+    expect(wrong).toContain("the lesson marked it wrong. The lesson's note for this mistake: Check the sign.");
     expect(systemPrompt(cubicSwirl, turn())).not.toContain("marked it wrong");
+  });
+
+  test("leave maths typed after the tutor's own question for the tutor to judge", () => {
+    const p = systemPrompt(cubicSwirl, turn({ notTheAnswer: { counted: false, note: "That's dQ/dx." } }));
+    expect(p).toContain("most likely answers your own question");
+    expect(p).toContain("known mistake: That's dQ/dx.");
+    expect(p).not.toContain("marked it wrong");
+  });
+
+  test("point the learner to where this step's answer goes", () => {
+    expect(systemPrompt(cubicSwirl, turn({ step: 0, solved: [] }))).toContain("tell them to pick it from the options under the chat");
+    expect(systemPrompt(cubicSwirl, turn())).toContain("tell them to type it in");
   });
 });
 

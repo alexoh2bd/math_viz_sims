@@ -1,6 +1,6 @@
 import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
-import { checkAnswer } from "../../shared/answer.ts";
-import type { CheckResult, Layer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
+import { checkAnswer, typedChoice } from "../../shared/answer.ts";
+import type { CheckResult, Layer, NotTheAnswer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
 import { lessons } from "../../shared/lessons/index.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
@@ -42,6 +42,13 @@ const hintsShown = new Map<string, number>();
 const readouts = new Set<Readout>();
 /** Wrong answers on the current step. */
 let tries = 0;
+/**
+ * Whose words the learner is replying to: the lesson's (the step's prompt, its
+ * feedback, a hint) or the tutor's. Maths that isn't the answer only counts as a
+ * wrong answer against the lesson's question; after the tutor's, it is most
+ * likely the answer to the tutor's own smaller question, so the tutor judges it.
+ */
+let lastWords: "lesson" | "tutor" = "lesson";
 
 $("title").textContent = lesson.title;
 $("topic").textContent = lesson.topic;
@@ -103,6 +110,7 @@ function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string
     body.append(p);
   }
   const tag = tone ? SPOKEN_TAG[tone] : "";
+  lastWords = "lesson";
   history.push({ role: "tutor", text: [tag, ...lines].filter(Boolean).join(" ") });
   voice.say([tag, opts.spoken ?? lines.join(" ")].filter(Boolean).join(" "), speaker);
 }
@@ -145,7 +153,7 @@ function stopTutor() {
  * goes with: each action rides in the sentence it was written in, and a task
  * appears once the tutor has finished speaking. Its marks from before fade first.
  */
-async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidgeting"; fallback?: string } = {}) {
+async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" | "fidgeting"; fallback?: string } = {}) {
   stopTutor();
   const turn = new AbortController();
   tutorTurn = turn;
@@ -160,12 +168,13 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidg
   const sentences = new SentenceSplitter<() => void>((s, cues) => voice.say(s, speaker, cues.map((c) => ({ at: c.at, run: c.item }))));
   const actions: SceneAction[] = [];
   const { ok } = await askTutor(
-    { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, wrongAnswer: opts.wrongAnswer, tries, nudge: opts.nudge, provider: tutorModel() },
+    { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, notTheAnswer: opts.notTheAnswer, tries, nudge: opts.nudge, provider: tutorModel() },
     {
       text: (t) => {
         if (turn.signal.aborted) return;
         text += t;
         written += t;
+        lastWords = "tutor";
         p.classList.remove("typing");
         setTex(p, text);
         sentences.push(t);
@@ -293,10 +302,11 @@ function renderComposer(step: Step) {
     for (const o of a.options) {
       const b = el("button", "chip", o.label);
       b.type = "button";
+      b.dataset.option = o.id;
       b.addEventListener("click", () => {
         if (b.dataset.wrong !== undefined) return;
         learnerSays(o.label, false);
-        if (!submit(step, o.id).ok) b.dataset.wrong = "";
+        pick(step, o.id);
       });
       chips.append(b);
     }
@@ -312,16 +322,28 @@ compose.addEventListener("submit", (e) => {
   const kind = step.answer.kind;
   const answerable = !solved.has(step.id) && (kind === "expression" || kind === "number");
   const r = answerable ? readAnswer(step, text) : null;
+  // "I think it's near the edge" picks that option as surely as the chip does.
+  const option = !solved.has(step.id) && step.answer.kind === "choice" ? typedChoice(step.answer, text) : null;
   learnerSays(text, Boolean(r && !r.unreadable), compose.dataset.spoken !== undefined);
   delete compose.dataset.spoken;
   reply.value = "";
+  if (option) {
+    pick(step, option);
+    return;
+  }
   if (!r || r.unreadable) {
     // A question or a thought, not an answer: the tutor replies.
     log("ask", { step: step.id, text });
     void askTheTutor({ fallback: r?.feedback });
     return;
   }
-  judge(step, text, r);
+  // The step's answer counts wherever it is typed; anything else counts against the lesson's question only.
+  if (r.ok || lastWords === "lesson") {
+    judge(step, text, r);
+    return;
+  }
+  log("ask", { step: step.id, text });
+  void askTheTutor({ notTheAnswer: { counted: false, note: r.feedback } });
 });
 
 /** Checks typed or spoken text as an answer; "three pi over two" counts as much as "3pi/2". */
@@ -332,11 +354,12 @@ function readAnswer(step: Step, text: string) {
   return spoken.unreadable ? r : spoken;
 }
 
-/** A choice picked from the chips. */
-function submit(step: Step, input: string) {
-  const r = checkAnswer(step.answer, input, scene.state);
-  judge(step, input, r);
-  return r;
+/** An option picked, from the chips or by typing it; a wrong one stays crossed out. */
+function pick(step: Step, option: string) {
+  const r = checkAnswer(step.answer, option, scene.state);
+  judge(step, option, r);
+  const chip = $("chips").querySelector<HTMLElement>(`[data-option="${option}"]`);
+  if (!r.ok && chip) chip.dataset.wrong = "";
 }
 
 /** After this many wrong answers on a step, the tutor takes over from the lesson's set feedback and changes tack. */
@@ -356,7 +379,7 @@ function judge(step: Step, input: string, r: CheckResult) {
   tries += 1;
   const byTutor = !r.feedback || tries >= STUCK_AFTER;
   log("answer", { step: step.id, input, ok: false, feedback: r.feedback ?? null, reply: byTutor ? "tutor" : "feedback" });
-  if (byTutor) void askTheTutor({ wrongAnswer: true, fallback: r.feedback ?? "Not quite. Try again, or ask for a hint." });
+  if (byTutor) void askTheTutor({ notTheAnswer: { counted: true, note: r.feedback }, fallback: r.feedback ?? "Not quite. Try again, or ask for a hint." });
   else tutorSays(r.feedback!, { tone: "wrong" });
   delete compose.dataset.shake;
   void compose.offsetWidth; // restart the animation

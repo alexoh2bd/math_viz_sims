@@ -1,5 +1,5 @@
 import { CUE_GUIDE, type CuePiece, CueStream, parseCue } from "../shared/cues.ts";
-import type { Lesson, SceneAction } from "../shared/lesson.ts";
+import type { Answer, Lesson, NotTheAnswer, SceneAction } from "../shared/lesson.ts";
 import { lessons } from "../shared/lessons/index.ts";
 import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
 
@@ -27,8 +27,8 @@ export type TutorRequest = {
   /** The scene as plain text (MathScene.describe()). */
   scene: string;
   history: ChatLine[];
-  /** Set when the learner's last line was an answer to the step that the lesson marked wrong. */
-  wrongAnswer?: boolean;
+  /** Set when the learner's last line read as maths but wasn't the step's answer. */
+  notTheAnswer?: NotTheAnswer;
   /** Wrong answers so far on this step. */
   tries?: number;
   nudge?: Nudge;
@@ -204,6 +204,14 @@ function mistakes(lesson: Lesson, i: number): string[] {
   return [];
 }
 
+/** How the learner gives each kind of step's answer, for the tutor to point them there. */
+const HOW_TO_ANSWER: Record<Answer["kind"], string> = {
+  choice: "pick it from the options under the chat",
+  expression: "type it in",
+  number: "type it in",
+  scene: "do it in the scene",
+};
+
 const NUDGE_NOTE: Record<Nudge, string> = {
   idle: "(No message: the learner has been quiet for a while.)",
   fidgeting: "(No message: the learner keeps moving the slider without settling on anything.)",
@@ -218,11 +226,16 @@ export function systemPrompt(lesson: Lesson, req: TutorRequest): string {
 How to teach:
 - Be Socratic: one short question or nudge at a time, so the learner does the thinking. Build on what they just said.
 - Never give the answer to the current step, or anything that gives it away, even if asked directly. Offer a smaller question instead.
+- Praise only what is right. A reply that doesn't answer your question (a typo, "yes", "ok", "idk", a guess at something else) is not progress: ask again more simply, or offer a smaller step. Never answer your own question for them.
+- When they push back ("just tell me", "this is boring"), acknowledge it in a few words and make the next step smaller and quicker. Don't hand over the working.
 - One to three short sentences. Warm, calm, plain words. Your replies are also read aloud.
 - Write maths as inline TeX between single dollar signs, like $3x^2$. No markdown: no asterisks, lists, headings or bold.
 - Prefer doing to telling. When the learner could see something for themselves, set one small hands-on task with ask_in_scene and say what to notice. The lesson tells you when they have done it, in a line starting "(In the scene)".
 - Teach at the board: when you mention something in the scene, mark it as you say it (see "Pointing at the scene").
-- You never decide whether an answer is right; the lesson checks answers typed in the chat. If the learner seems to have the answer, invite them to type it.
+- Stay inside the current step. Don't teach, ask about or work through later steps; the lesson moves on once this step's answer is in. When the learner has it, tell them to ${HOW_TO_ANSWER[step.answer.kind]}.
+- The lesson checks answers to the step and tells the learner. Answers to your own smaller questions you check yourself, and say plainly when one is wrong.
+- Trust the scene over the learner's report. If they say they did something the scene below doesn't show, tell them kindly it hasn't happened yet and how to do it.
+- A task waiting in the scene stays until it is done: build on it, never contradict it.
 - Stay on this lesson; steer back gently from anything else.
 - Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then say one short sentence offering one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
 
@@ -256,9 +269,19 @@ Hints the lesson offers, gentle to strong:
 ${list(step.hints)}
 The insight to land once they get it: ${step.insight}
 Steps solved so far: ${req.solved.length ? req.solved.join(", ") : "none"}
-${req.wrongAnswer ? "\nThe learner's last message was an answer to this step, and the lesson marked it wrong. Help them find the slip without giving the answer.\n" : ""}${stuck(req.tries ?? 0)}
+${aboutTheAnswer(req.notTheAnswer)}${stuck(req.tries ?? 0)}
 The scene right now:
 ${req.scene}`;
+}
+
+function aboutTheAnswer(n: NotTheAnswer | undefined) {
+  if (!n) return "";
+  if (n.counted) {
+    const note = n.note ? ` The lesson's note for this mistake: ${n.note}` : "";
+    return `\nThe learner's last message was an answer to this step, and the lesson marked it wrong.${note} Help them find the slip without giving the answer.\n`;
+  }
+  const note = n.note ? ` (as an answer to the step it is a known mistake: ${n.note})` : "";
+  return `\nThe learner's last message is maths but not this step's answer${note}. It came after your last words, so it most likely answers your own question: if so, check it yourself and say plainly whether it is right, then go on from there. Only if it was clearly meant as the answer to the whole step, help them find the slip without giving the answer.\n`;
 }
 
 function stuck(tries: number) {
@@ -290,5 +313,15 @@ function parseRequest(body: unknown): TutorRequest | string {
   const tries = typeof b.tries === "number" && Number.isInteger(b.tries) && b.tries >= 0 ? b.tries : 0;
   if (b.provider !== undefined && !(PROVIDERS as readonly unknown[]).includes(b.provider)) return `provider must be one of ${PROVIDERS.join(", ")}`;
   const provider = (b.provider as Provider | undefined) ?? "openrouter";
-  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, wrongAnswer: b.wrongAnswer === true, tries, nudge, provider };
+  const notTheAnswer = readNotTheAnswer(b.notTheAnswer);
+  if (typeof notTheAnswer === "string") return notTheAnswer;
+  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, notTheAnswer, tries, nudge, provider };
+}
+
+function readNotTheAnswer(v: unknown): NotTheAnswer | undefined | string {
+  if (v === undefined) return undefined;
+  const n = v as Record<string, unknown> | null;
+  if (!n || typeof n !== "object" || typeof n.counted !== "boolean") return "notTheAnswer must say whether it was counted";
+  if (n.note !== undefined && (typeof n.note !== "string" || n.note.length > 500)) return "notTheAnswer.note must be a short text";
+  return n.note === undefined ? { counted: n.counted } : { counted: n.counted, note: n.note };
 }

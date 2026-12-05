@@ -1,4 +1,4 @@
-import type { SceneAction } from "../../shared/lesson.ts";
+import type { NotTheAnswer, SceneAction } from "../../shared/lesson.ts";
 import type { SceneTask } from "../../shared/tasks.ts";
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
@@ -9,7 +9,8 @@ export type TutorTurn = {
   solved: string[];
   scene: string;
   history: ChatLine[];
-  wrongAnswer?: boolean;
+  /** Set when the learner's last line read as maths but wasn't the step's answer. */
+  notTheAnswer?: NotTheAnswer;
   /** Wrong answers so far on this step. */
   tries?: number;
   /** Set when the tutor speaks up unprompted instead of replying. */

@@ -71,6 +71,15 @@ export type SceneChange =
   | { kind: "walk_start" }
   | { kind: "walk_done"; circulation: number };
 
+/**
+ * What the lesson made of a learner's message that reads as maths but isn't the
+ * step's answer. `counted`: it replied to the lesson's own question (the step's
+ * prompt, its feedback or a hint), so it was marked wrong; otherwise it came
+ * after the tutor's last words, and most likely answers the tutor's own question.
+ * `note`: the lesson's feedback for it, when it is a known mistake.
+ */
+export type NotTheAnswer = { counted: boolean; note?: string };
+
 export type CheckResult = {
   ok: boolean;
   feedback?: string;

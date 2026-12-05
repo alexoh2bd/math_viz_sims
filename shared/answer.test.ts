@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkAnswer } from "./answer.ts";
+import { checkAnswer, typedChoice } from "./answer.ts";
 import type { Answer, SceneState } from "./lesson.ts";
 import { cubicSwirl } from "./lessons/cubic-swirl.ts";
 
@@ -59,5 +59,24 @@ describe("choice and scene answers", () => {
   it("solves the walk step after one lap", () => {
     expect(checkAnswer(step("walk"), "", state).ok).toBe(false);
     expect(checkAnswer(step("walk"), "", { ...state, walk: { progress: 0, laps: 1 } }).ok).toBe(true);
+  });
+});
+
+describe("an option typed instead of picked", () => {
+  const spin = step("spin") as Extract<Answer, { kind: "choice" }>;
+  const typed = (text: string) => typedChoice(spin, text);
+
+  it("counts when the message names exactly one option", () => {
+    expect(typed("near the edge")).toBe("edge");
+    expect(typed("so the answer is Near the edge.")).toBe("edge");
+    expect(typed("near the center")).toBe("centre");
+    expect(typed("they dont spin")).toBe("none");
+  });
+
+  it("leaves questions, denials, several options and loose words to the tutor", () => {
+    expect(typed("is it near the edge?")).toBeNull();
+    expect(typed("it's not near the edge")).toBeNull();
+    expect(typed("near the centre or near the edge")).toBeNull();
+    expect(typed("the edge one is faster")).toBeNull();
   });
 });

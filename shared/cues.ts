@@ -39,7 +39,11 @@ export function parseCue(lesson: Lesson, body: string): SceneAction | string {
   const onPlane = (x: number, y: number) => Math.abs(x) <= E && Math.abs(y) <= E;
   const planeError = `x and y must be within ±${E}`;
   const mark = (m: Mark): SceneAction => ({ type: "mark", mark: m });
-  const word = <T extends string>(list: readonly T[]) => (args.length === 1 && (list as readonly string[]).includes(args[0]!.toLowerCase()) ? (args[0]!.toLowerCase() as T) : null);
+  // "show solid", or as models also write it, "show layer solid" or "view the top".
+  const word = <T extends string>(list: readonly T[]) => {
+    const named = args.map((x) => x.toLowerCase()).filter((x) => (list as readonly string[]).includes(x));
+    return named.length === 1 && args.length <= 3 ? (named[0] as T) : null;
+  };
 
   switch (name) {
     case "point":

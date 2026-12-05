@@ -27,6 +27,8 @@ describe("reading a cue", () => {
   test("forgiving about how numbers and names are written", () => {
     expect(cue("point (0.8, 0)")).toEqual(cue("point 0.8 0"));
     expect(cue("Highlight Rim")).toEqual({ type: "highlight", target: "rim" });
+    expect(cue("show layer solid")).toEqual(cue("show solid"));
+    expect(cue("view the top")).toEqual(cue("view top"));
   });
 
   test("refuses what the scene can't show, saying why", () => {

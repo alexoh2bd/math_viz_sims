@@ -89,3 +89,23 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
       return answer.check(state);
   }
 }
+
+type ChoiceAnswer = Extract<Answer, { kind: "choice" }>;
+
+/** Lower case, letters and digits only, one spelling of centre: what's left to compare. */
+const plainWords = (s: string) =>
+  ` ${s.toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").replace(/\bcenter\b/g, "centre").trim()} `;
+
+/**
+ * The option a typed message picks, like "near the edge" or "I think it's near
+ * the edge", or null when it names none or several, asks a question, or says "not".
+ */
+export function typedChoice(answer: ChoiceAnswer, text: string): string | null {
+  if (text.trim().endsWith("?")) return null;
+  const said = plainWords(text);
+  const named = answer.options.filter((o) => said.includes(plainWords(o.label)));
+  if (named.length !== 1) return null;
+  const rest = said.replace(plainWords(named[0]!.label), " ");
+  if (/ (not|no|never|isnt|arent|dont|doesnt|wont|cant) /.test(rest)) return null;
+  return named[0]!.id;
+}
