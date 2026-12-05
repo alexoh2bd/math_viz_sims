@@ -78,10 +78,19 @@ export type CheckResult = {
   unreadable?: boolean;
 };
 
+/** A known wrong answer. */
+export type Misconception = {
+  /** Said to the learner. Inline TeX between $...$. */
+  feedback: string;
+  /** The mistake in a teacher's words, for the dashboard: "Leaves out the $r$ in $dA$". Inline TeX between $...$. */
+  mistake: string;
+};
+
 export type Answer =
   | {
       kind: "choice";
-      options: { id: string; label: string; feedback?: string }[];
+      /** `mistake`: what picking a wrong option says about the learner, in a teacher's words (see Misconception). */
+      options: { id: string; label: string; feedback?: string; mistake?: string }[];
       correct: string;
     }
   | {
@@ -89,13 +98,13 @@ export type Answer =
       /** Variables the learner may use. */
       vars: string[];
       target: string;
-      misconceptions?: { expr: string; feedback: string }[];
+      misconceptions?: (Misconception & { expr: string })[];
     }
   | {
       kind: "number";
       target: number;
       tolerance: number;
-      misconceptions?: { value: number; feedback: string }[];
+      misconceptions?: (Misconception & { value: number })[];
     }
   | {
       kind: "scene";
