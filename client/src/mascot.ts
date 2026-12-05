@@ -31,7 +31,6 @@ const smooth = (from: number, to: number, rate: number, dt: number) => from + (t
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
 const bump = (t: number) => (t > 0 && t < 1 ? Math.sin(Math.PI * t) : 0);
-const pick = <T,>(list: readonly T[]) => list[Math.floor(Math.random() * list.length)]!;
 
 /** A damped spring: it overshoots and settles, so the body jiggles on its way to a pose. */
 class Spring {
@@ -52,18 +51,22 @@ class Spring {
   }
 }
 
-/** Things it does on its own now and then when nothing is happening. */
-type Fidget = "glance" | "look-around" | "bloop" | "wiggle";
-const FIDGETS: readonly Fidget[] = ["glance", "look-around", "bloop", "wiggle", "glance", "bloop"];
+/** One bounce of a reaction: when it leaves the floor (seconds in), how long it's in the air, how high it goes. */
+type Bounce = [start: number, air: number, height: number];
+
+/** A splash of little drops flung from the base when it lands hard. */
+type Drop = { mesh: THREE.Mesh; v: THREE.Vector3; life: number; size: number };
+const DROP_LIFE = 0.8;
 
 /**
  * The tutor's companion: a soft coral blob with two eyes, sitting in the
- * corner of the stage. It never talks over the lesson; it only answers what is
- * happening. It breathes, blinks and fidgets when idle, watches the pointer,
- * leans toward the chat and bobs as the learner types, looks up and sways
- * while thinking, wobbles with the voice, hops at a right answer and lands
- * with a jiggle, squints at a wrong one, and looks at whatever the tutor
- * points to in the scene. Its body moves on springs, so it is always elastic.
+ * corner of the stage. At rest it stays quiet so the lesson leads: it
+ * breathes and blinks, turns its eyes toward the chat while the learner
+ * speaks or types, looks up while the tutor thinks, follows the tutor's marks
+ * with its eyes, and moves a little with the voice. Its reactions are where it
+ * lets go: a crouch, a stretched hop and a jelly landing that splashes drops
+ * for a right answer, a spinning leap at the lesson's end, a wobbling shake
+ * and a squint for a wrong one, bounces for a nudge or a finished task.
  */
 export class Mascot {
   private readonly renderer: THREE.WebGLRenderer;
@@ -74,24 +77,21 @@ export class Mascot {
   /** Turns the eyes over the surface, toward where they look. */
   private readonly eyeRig = new THREE.Group();
   private readonly eyes: { open: THREE.Group; happy: THREE.Mesh }[] = [];
+  private readonly drops: Drop[] = [];
   private readonly shadow: THREE.Mesh;
   private readonly wobble = { time: { value: 0 }, amount: { value: 0 } };
   private readonly reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
   private t = 0;
-  private reaction: { kind: MascotReaction; t: number } | null = null;
-  private fidget: { kind: Fidget; t: number } | null = null;
-  private nextFidget = 5;
+  private reaction: { kind: MascotReaction; t: number; landings: number } | null = null;
   private nextBlink = 2;
   private blinkT = -1;
   private chatterUntil = 0;
   private level = 0;
-  /** A ripple over the surface after a landing or a bloop; it dies away. */
+  /** A ripple over the surface after a hard landing or a shake; it dies away. */
   private jelly = 0;
   private hop = 0;
   private hopV = 0;
-  /** Where the pointer last was on the page, and when (seconds, on the frame clock). */
-  private pointer: { x: number; y: number; at: number } | null = null;
   private readonly body = { stretch: new Spring(1), leanX: new Spring(), leanZ: new Spring(), turn: new Spring() };
   /** The eyes and face, eased toward targets each frame. */
   private pose = { yaw: 0, pitch: 0, eyeScale: 1, squintL: 0, squintR: 0, happy: 0 };
@@ -124,9 +124,16 @@ export class Mascot {
     this.build();
     this.shadow = this.contactShadow();
     this.scene.add(this.blob, this.shadow);
+    this.show(true);
+  }
 
-    window.addEventListener("pointermove", (e) => (this.pointer = { x: e.clientX, y: e.clientY, at: this.t }), { passive: true });
-
+  /** Shows or hides it. Hidden, it draws nothing and lets reactions pass. */
+  show(on: boolean) {
+    this.host.hidden = !on;
+    if (!on) {
+      this.renderer.setAnimationLoop(null);
+      return;
+    }
     let last = performance.now();
     this.renderer.setAnimationLoop((now) => {
       this.frame(Math.min(0.05, (now - last) / 1000));
@@ -135,18 +142,13 @@ export class Mascot {
   }
 
   react(kind: MascotReaction) {
-    this.reaction = { kind, t: 0 };
-    this.fidget = null;
+    if (this.host.hidden) return;
+    this.reaction = { kind, t: 0, landings: 0 };
   }
 
   /** Talking without audio (the voice is muted): it moves for a moment as words appear. */
   chatter() {
     this.chatterUntil = this.t + 0.5;
-  }
-
-  /** A little bounce, as if to say "mm-hm": for each key the learner types. */
-  bob() {
-    this.body.stretch.v += 0.45;
   }
 
   // ---------- building ----------
@@ -164,8 +166,9 @@ export class Mascot {
     }
     geo.computeVertexNormals();
 
-    const skin = new THREE.MeshPhysicalMaterial({ color: BODY, roughness: 0.5, sheen: 0.6, sheenColor: new THREE.Color(0xffe2d4), sheenRoughness: 0.5, clearcoat: 0.25, clearcoatRoughness: 0.45 });
-    // A gentle ripple over the surface while it talks.
+    const clay = () => new THREE.MeshPhysicalMaterial({ color: BODY, roughness: 0.5, sheen: 0.6, sheenColor: new THREE.Color(0xffe2d4), sheenRoughness: 0.5, clearcoat: 0.25, clearcoatRoughness: 0.45 });
+    const skin = clay();
+    // A jelly ripple over the surface after a hard landing or a shake.
     skin.onBeforeCompile = (shader) => {
       shader.uniforms.uTime = this.wobble.time;
       shader.uniforms.uWobble = this.wobble.amount;
@@ -173,10 +176,20 @@ export class Mascot {
         .replace("#include <common>", "#include <common>\nuniform float uTime;\nuniform float uWobble;")
         .replace(
           "#include <begin_vertex>",
-          "#include <begin_vertex>\nfloat ripple = sin(position.y * 5.0 + uTime * 9.0) * 0.6 + sin(position.x * 4.0 - uTime * 6.5) * 0.4;\ntransformed += normal * ripple * uWobble * 0.025 * smoothstep(0.1, 0.9, position.y);",
+          "#include <begin_vertex>\nfloat ripple = sin(position.y * 5.0 + uTime * 9.0) * 0.6 + sin(position.x * 4.0 - uTime * 6.5) * 0.4;\ntransformed += normal * ripple * uWobble * 0.035 * smoothstep(0.1, 0.9, position.y);",
         );
     };
     this.blob.add(new THREE.Mesh(geo, skin));
+
+    // Drops for a splash, waiting out of sight.
+    const dropGeo = new THREE.SphereGeometry(1, 20, 14);
+    const dropMat = clay();
+    for (let i = 0; i < 16; i++) {
+      const mesh = new THREE.Mesh(dropGeo, dropMat);
+      mesh.visible = false;
+      this.scene.add(mesh);
+      this.drops.push({ mesh, v: new THREE.Vector3(), life: DROP_LIFE, size: 0.1 });
+    }
     this.blob.matrixAutoUpdate = false;
 
     // Eyes: tall ink ovals with a catch-light, set into the upper front of the sphere; a happy arc replaces each when pleased.
@@ -232,7 +245,7 @@ export class Mascot {
     const still = this.reduceMotion.matches;
     const p = this.pose;
     const { stretch, leanX, leanZ, turn } = this.body;
-    /** Whether a moment `at` seconds into a reaction or fidget happened this frame. */
+    /** Whether the moment `when` seconds into a reaction passed this frame. */
     const at = (k: number, when: number) => k - dt <= when && k > when;
 
     // Speech: follow the voice's loudness, quick to rise and slower to fall.
@@ -242,102 +255,67 @@ export class Mascot {
     const heard = speech.speaking && speech.level !== null ? Math.min(1, speech.level * 1.4) : talking ? Math.max(0, 0.4 + 0.45 * Math.sin(t * 11) * Math.sin(t * 4.3)) : 0;
     this.level = smooth(this.level, heard, heard > this.level ? 28 : 10, dt);
 
-    const mood = this.sources.mood();
-    const focus = this.sources.focus();
-    const rx = this.reaction;
-
-    // Where to look and how to lean. Positive lean is toward the scene (right), negative toward the chat.
+    // At rest it stays quiet: where it looks says what it's paying attention to. Positive lean is toward the scene.
     let yaw = 0, pitch = 0, lean = 0, leanFwd = 0, eyeScale = 1, squintL = 0, squintR = 0, happy = 0;
     /** Added to the body's height: a crouch before a hop is negative. */
     let poise = 0;
+    const mood = this.sources.mood();
     if (mood === "listening") {
-      // Toward the chat, where the learner is speaking or typing, eyes wide.
-      yaw = -0.45; pitch = 0.05; lean = -0.12; leanFwd = 0.05; eyeScale = 1.12;
+      // Toward the chat, where the learner is speaking or typing.
+      yaw = -0.35; pitch = 0.05; lean = -0.05; eyeScale = 1.08;
     } else if (mood === "thinking") {
-      // Eyes up and aside, drifting, with a slow sway and now and then a small "hmm" bounce.
-      yaw = 0.25 + Math.sin(t * 0.9) * 0.2; pitch = -0.35; lean = Math.sin(t * 1.4) * 0.08; squintL = squintR = 0.15;
-      if (at(t % 2.4, 1.2)) stretch.v += 0.9;
+      // Eyes up and aside, as people do when working something out.
+      yaw = 0.3; pitch = -0.3; squintL = squintR = 0.12;
     }
-
-    // Idle: watch the pointer when it's near and moving, and now and then do something on its own.
-    const idle = mood === "idle" && !talking && !rx && !focus;
-    if (!idle) this.fidget = null;
-    else if (!this.fidget && t > this.nextFidget) this.fidget = { kind: pick(FIDGETS), t: 0 };
-    const fx = this.fidget;
-    if (fx) {
-      fx.t += dt;
-      const k = fx.t;
-      let length = 0.8;
-      switch (fx.kind) {
-        case "glance":
-          yaw = 0.5; pitch = -0.1; length = 1.4;
-          break;
-        case "look-around":
-          yaw = k < 0.9 ? -0.55 : 0.55; pitch = -0.05; lean = k < 0.9 ? -0.05 : 0.05; length = 1.8;
-          break;
-        case "bloop":
-          // A little hiccup of a bounce.
-          if (at(k, 0)) { stretch.v += 2.4; this.jelly += 0.5; }
-          break;
-        case "wiggle":
-          // A shake of the hips.
-          if (at(k, 0)) leanX.v += 1.6;
-          if (at(k, 0.16)) leanX.v -= 2.4;
-          if (at(k, 0.34)) leanX.v += 1.4;
-          break;
-      }
-      if (k > length) {
-        this.fidget = null;
-        this.nextFidget = t + 4 + Math.random() * 5;
-      }
-    } else if (idle && this.pointer && t - this.pointer.at < 2.5) {
-      const near = this.toward(this.pointer, 520);
-      if (near) ({ yaw, pitch } = near);
-    }
-
+    const focus = this.sources.focus();
     if (focus) {
-      // Look at what the tutor is pointing at: the eyes lead, the body leans after them.
-      ({ yaw, pitch } = this.toward(focus, Infinity)!);
-      lean = yaw * 0.14; leanFwd = 0.04;
+      // Follow the tutor's mark with the eyes.
+      ({ yaw, pitch } = this.toward(focus));
+      lean = yaw * 0.05;
     }
 
-    let hop = 0, spin = 0;
+    // Reactions: this is where it lets go.
+    let bounces: Bounce[] = [], spin = 0, splash = 0;
+    const rx = this.reaction;
     if (rx) {
       rx.t += dt;
       const k = rx.t;
       let length = 1;
       switch (rx.kind) {
         case "correct":
-          // Crouch, hop, land with a jiggle, beaming.
-          poise = k < 0.14 ? -0.16 : 0;
-          hop = 0.32 * bump((k - 0.14) / 0.42);
-          happy = k < 1.5 ? 1 : 0;
-          length = 1.8;
+          // Crouch, a stretched hop, a jelly landing that splashes, and a little second bounce of joy.
+          poise = k < 0.14 ? -0.2 : 0;
+          bounces = [[0.14, 0.46, 0.42], [0.66, 0.3, 0.12]];
+          splash = rx.landings === 0 ? 6 : 0;
+          happy = k < 1.6 ? 1 : 0;
+          length = 1.9;
           break;
         case "celebrate":
-          // The whole lesson done: a deep crouch, a big hop with a full turn, a jelly landing.
-          poise = k < 0.18 ? -0.22 : 0;
-          hop = 0.5 * bump((k - 0.18) / 0.68);
-          spin = Math.PI * 2 * easeOut(clamp((k - 0.18) / 0.68, 0, 1));
-          happy = k < 2.4 ? 1 : 0;
-          length = 2.6;
+          // The whole lesson done: a deep crouch, a spinning leap, a big splash, and bounces that die away.
+          poise = k < 0.2 ? -0.28 : 0;
+          bounces = [[0.2, 0.72, 0.62], [0.98, 0.4, 0.2], [1.44, 0.26, 0.07]];
+          spin = Math.PI * 2 * easeOut(clamp((k - 0.2) / 0.72, 0, 1));
+          splash = rx.landings === 0 ? 14 : 0;
+          happy = k < 2.6 ? 1 : 0;
+          length = 2.8;
           break;
         case "nod":
-          // Two small pleased bounces.
-          if (at(k, 0)) stretch.v += 2;
-          if (at(k, 0.26)) stretch.v += 1.4;
-          happy = k < 0.9 ? 1 : 0;
+          // A task done: two small pleased bounces.
+          bounces = [[0.04, 0.24, 0.1], [0.32, 0.2, 0.05]];
+          happy = k < 1 ? 1 : 0;
           break;
         case "wrong":
-          // "Hmm, not quite": a recoil, one eye narrows, a thoughtful tilt. Never sad.
-          if (at(k, 0)) { leanX.v -= 1.4; stretch.v -= 1.2; }
-          lean = -0.1; yaw *= 0.3; pitch = 0.05; squintL = 0; squintR = 0.55;
+          // "Hmm, not quite": it shakes like a jelly and one eye narrows. Never sad.
+          if (at(k, 0)) { stretch.v -= 1.5; leanX.v -= 2.2; this.jelly += 0.8; }
+          if (at(k, 0.14)) leanX.v += 3;
+          if (at(k, 0.3)) leanX.v -= 2.2;
+          if (at(k, 0.46)) leanX.v += 1.2;
+          lean = -0.06; yaw *= 0.3; pitch = 0.05; squintL = 0; squintR = 0.55;
           length = 1.7;
           break;
         case "nudge":
           // Leaning toward the scene with a couple of bounces: "shall we try something?"
-          if (at(k, 0)) stretch.v += 2;
-          if (at(k, 0.3)) stretch.v += 1.5;
+          bounces = [[0.05, 0.3, 0.16], [0.4, 0.22, 0.06]];
           lean = 0.18; leanFwd = 0.08; yaw = 0.5; pitch = -0.05; eyeScale = 1.1;
           length = 1.3;
           break;
@@ -345,22 +323,26 @@ export class Mascot {
       if (k > length) this.reaction = null;
     }
 
-    // The hop: stretched while it flies, and the landing kicks the body into a jiggle and a ripple.
-    if (still) hop = 0;
+    // The hops: stretched while it flies; each landing kicks the body into a jiggle and a ripple.
+    const k = rx?.t ?? 0;
+    const hop = still ? 0 : bounces.reduce((sum, [start, air, height]) => sum + height * bump((k - start) / air), 0);
     const hopV = (hop - this.hop) / Math.max(dt, 1e-3);
     if (this.hop > 0 && hop === 0) {
-      stretch.v -= Math.abs(this.hopV) * 2.2;
-      leanX.v += (Math.random() - 0.5) * 1.2;
-      this.jelly += 0.9;
+      const impact = Math.abs(this.hopV);
+      stretch.v -= impact * 2.6;
+      leanX.v += (Math.random() - 0.5) * 1.5;
+      this.jelly += 0.4 + impact * 0.35;
+      if (splash) this.splash(splash, Math.min(1.2, impact / 2.5));
+      if (rx) rx.landings++;
     }
     this.hop = hop;
     this.hopV = hopV;
-    const flying = hop > 0 ? Math.min(0.22, Math.abs(hopV) * 0.09) : 0;
+    const flying = hop > 0 ? Math.min(0.3, Math.abs(hopV) * 0.1) : 0;
 
     // The body on its springs. Unwelcome motion: straight to the pose, no jiggle.
-    const breath = still ? 0 : Math.sin(t * 1.8) * 0.014;
-    const stretchTo = 1 + breath + poise + flying + (still ? 0 : this.level * 0.12);
-    const turnTo = yaw * 0.35;
+    const breath = still ? 0 : Math.sin(t * 1.8) * 0.012;
+    const stretchTo = 1 + breath + poise + flying + (still ? 0 : this.level * 0.05);
+    const turnTo = yaw * 0.25;
     if (still) {
       stretch.settle(1);
       leanX.settle(lean * 0.5);
@@ -381,17 +363,18 @@ export class Mascot {
     p.happy = smooth(p.happy, happy, EASE.face, dt);
 
     // Squash and stretch about the base, keeping the volume; lean is a shear, so it stays on the floor.
-    const sy = clamp(stretch.x, 0.6, 1.5), sxz = 1 / Math.sqrt(sy);
-    const shear = new THREE.Matrix4().set(1, clamp(leanX.x, -0.4, 0.4), 0, 0, 0, 1, 0, 0, 0, clamp(leanZ.x, -0.3, 0.3), 1, 0, 0, 0, 0, 1);
+    const sy = clamp(stretch.x, 0.55, 1.55), sxz = 1 / Math.sqrt(sy);
+    const shear = new THREE.Matrix4().set(1, clamp(leanX.x, -0.45, 0.45), 0, 0, 0, 1, 0, 0, 0, clamp(leanZ.x, -0.3, 0.3), 1, 0, 0, 0, 0, 1);
     this.blob.matrix
       .makeTranslation(0, hop, 0)
       .multiply(shear)
-      .multiply(new THREE.Matrix4().makeRotationY(turn.x + spin))
+      .multiply(new THREE.Matrix4().makeRotationY(turn.x + (still ? 0 : spin)))
       .multiply(new THREE.Matrix4().makeScale(sxz, sy, sxz));
     this.blob.matrixWorldNeedsUpdate = true;
-    this.jelly *= Math.exp(-2.6 * dt);
+    this.jelly = still ? 0 : Math.min(2, this.jelly) * Math.exp(-2.4 * dt);
     this.wobble.time.value = t;
-    this.wobble.amount.value = still ? 0 : Math.max(this.level, this.jelly);
+    this.wobble.amount.value = this.jelly;
+    this.moveDrops(dt);
 
     // The shadow shrinks and fades as it leaves the floor.
     const s = 1 / (1 + hop * 1.2);
@@ -422,11 +405,43 @@ export class Mascot {
     this.renderer.render(this.scene, this.camera);
   }
 
-  /** The gaze toward a point on the page, or null if it is farther than `reach` pixels. */
-  private toward(pt: { x: number; y: number }, reach: number) {
+  /** Flings `n` drops out from the base, up and to the sides. */
+  private splash(n: number, power: number) {
+    for (let i = 0; i < n; i++) {
+      const drop = this.drops.find((d) => d.life >= DROP_LIFE);
+      if (!drop) return;
+      // Out to the sides and a little back, so none lands in front of the face.
+      const side = i % 2 ? 1 : -1;
+      const a = (Math.random() - 0.65) * 1.2;
+      drop.mesh.position.set(side * 1.1 * Math.cos(a), 0.2, 1.1 * Math.sin(a));
+      drop.v.set(side * Math.cos(a) * (0.9 + Math.random() * 0.7), 2.6 + Math.random() * 1.6, Math.sin(a) * 0.9).multiplyScalar(power);
+      drop.size = 0.07 + Math.random() * 0.06;
+      drop.life = 0;
+      drop.mesh.visible = true;
+    }
+  }
+
+  private moveDrops(dt: number) {
+    for (const d of this.drops) {
+      if (d.life >= DROP_LIFE) continue;
+      d.life += dt;
+      d.v.y -= 9 * dt;
+      d.mesh.position.addScaledVector(d.v, dt);
+      if (d.mesh.position.y < d.size) {
+        // A drop that lands splats a little and stops.
+        d.mesh.position.y = d.size;
+        d.v.set(d.v.x * 0.5, Math.abs(d.v.y) * 0.25, d.v.z * 0.5);
+      }
+      const left = 1 - d.life / DROP_LIFE;
+      d.mesh.scale.setScalar(d.size * Math.max(0.001, Math.sqrt(left)));
+      d.mesh.visible = d.life < DROP_LIFE;
+    }
+  }
+
+  /** The gaze toward a point on the page. */
+  private toward(pt: { x: number; y: number }) {
     const r = this.host.getBoundingClientRect();
     const dx = pt.x - (r.left + r.width / 2), dy = pt.y - (r.top + r.height * 0.4);
-    if (Math.hypot(dx, dy) > reach) return null;
     return { yaw: clamp(Math.atan2(dx, 500), -0.75, 0.75), pitch: clamp(Math.atan2(dy, 600), -0.45, 0.3) };
   }
 }

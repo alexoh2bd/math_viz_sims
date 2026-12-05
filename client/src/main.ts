@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
+import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Eye, EyeClosed, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
 import { checkAnswer } from "../../shared/answer.ts";
 import type { CheckResult, Layer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
 import { lessons } from "../../shared/lessons/index.ts";
@@ -684,7 +684,24 @@ const mascot = new Mascot($("mascot"), {
   speech: () => voice.speech,
   focus: () => scene.focus(),
 });
-reply.addEventListener("input", () => mascot.bob());
+
+const MASCOT_HIDDEN_KEY = "mascot-hidden";
+const mascotBtn = $<HTMLButtonElement>("mascotToggle");
+function showMascot(on: boolean) {
+  mascot.show(on);
+  localStorage.setItem(MASCOT_HIDDEN_KEY, on ? "0" : "1");
+  const label = on ? "Hide mascot" : "Show mascot";
+  mascotBtn.replaceChildren(icon(on ? Eye : EyeClosed));
+  mascotBtn.setAttribute("aria-label", label);
+  mascotBtn.setAttribute("aria-pressed", String(on));
+  mascotBtn.dataset.tip = label;
+}
+mascotBtn.addEventListener("click", () => {
+  const on = mascotBtn.getAttribute("aria-pressed") !== "true";
+  showMascot(on);
+  log("mascot", { on });
+});
+showMascot(localStorage.getItem(MASCOT_HIDDEN_KEY) !== "1");
 
 // ---------- speaking up unprompted ----------
 
