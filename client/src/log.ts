@@ -1,17 +1,21 @@
 // Sends what happens in a lesson to the server's session log. Logging never
 // blocks or breaks the lesson: if the server is down, events are dropped.
 
-function learnerId(): string {
+let browserLearnerId: string | undefined;
+
+export function learnerId(): string {
+  if (browserLearnerId) return browserLearnerId;
   try {
     let id = localStorage.getItem("learnerId");
     if (!id) {
       id = crypto.randomUUID();
       localStorage.setItem("learnerId", id);
     }
-    return id;
+    browserLearnerId = id;
   } catch {
-    return crypto.randomUUID();
+    browserLearnerId = crypto.randomUUID();
   }
+  return browserLearnerId;
 }
 
 export function startSession(lessonId: string) {

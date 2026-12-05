@@ -21,6 +21,15 @@ export function openDb(path: string): DatabaseSync {
       kind TEXT NOT NULL,
       payload TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS lesson_drafts (
+      id TEXT PRIMARY KEY,
+      learner_id TEXT NOT NULL,
+      topic TEXT NOT NULL,
+      brief TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS sessions_by_learner ON sessions (learner_id, started_at);
+    CREATE INDEX IF NOT EXISTS drafts_by_learner ON lesson_drafts (learner_id, created_at);
   `);
   return db;
 }

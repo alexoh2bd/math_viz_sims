@@ -10,9 +10,27 @@
   <link rel="stylesheet" href="/src/styles.css">
 </head>
 <body>
-  <div class="app">
+  <main class="home" id="home" hidden>
+    <div class="home-content">
+      <section class="home-chat" aria-labelledby="home-heading">
+        <h1 id="home-heading">What concept would you like to learn?</h1>
+        <div class="home-thread" id="home-thread" role="log" aria-label="Lesson chat"></div>
+        <form class="compose home-compose" id="home-compose">
+          <input id="topic-input" aria-label="Concept to learn" maxlength="2000" placeholder="Ask about a math or physics concept" required>
+          <button class="btn btn-primary" id="topic-submit" type="submit">Create lesson</button>
+        </form>
+        <p class="home-status" id="home-status" role="status"></p>
+      </section>
+      <section class="home-library" aria-labelledby="history-heading">
+        <h2 id="history-heading">Your lessons</h2>
+        <div class="home-list" id="lesson-history" aria-live="polite">Loading your lessons…</div>
+      </section>
+    </div>
+  </main>
+  <div class="app" id="lesson-app" hidden>
     <aside class="chat">
       <header class="chat-head">
+        <a class="home-link" href="./">← Lessons</a>
         <div class="title">
           <span class="topic">Green's theorem</span>
           <b id="title"></b>
@@ -43,6 +61,6 @@
       <div class="toolbar float" id="tools" role="toolbar" aria-label="Scene tools"></div>
     </main>
   </div>
-  <script type="module" src="/src/main.ts"></script>
+  <script type="module" src="/src/home.ts"></script>
 </body>
 </html>
