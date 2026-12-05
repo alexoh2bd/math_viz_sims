@@ -27,7 +27,7 @@ The switch in the chat header picks the tutor's model for the next reply, and th
 ### Sign in with ChatGPT
 
 1. `npm run dev`, open http://localhost:5173 and pick **ChatGPT** in the chat header.
-2. Sign in on auth.openai.com, name the app and allow it to use your ChatGPT plan. OpenAI redirects to `http://127.0.0.1:1455/auth/callback`, a listener the server runs only during sign-in (any free port if 1455 is busy). Then you're back in the app (`APP_URL`, default http://localhost:5173/).
+2. Sign in on auth.openai.com, name the app and allow it to use your ChatGPT plan. OpenAI redirects to `http://127.0.0.1:1455/auth/callback`, a listener the server runs only during sign-in (any free port if 1455 is busy). Then you're back on the home page (`APP_URL`, default http://localhost:5173/).
 3. ChatGPT is then picked. Per-app usage limits are set at chatgpt.com/settings/usage.
 
 The first sign-in registers this install with OpenAI and gets its own client id; later sign-ins reuse it. Credentials go to `data/chatgpt-auth.json` (git-ignored, mode 600; `CHATGPT_AUTH_PATH` to move it). Access tokens refresh automatically. `POST /api/chatgpt/logout` revokes the refresh token and keeps the registration.
@@ -44,11 +44,12 @@ Failures throw `ChatGptPlanError` with OpenAI's `code`. On `subscription_sharing
 
 ## Teachers and students
 
-- `/teacher.html`: teachers sign up, create classes, assign lessons and share a join code (or the link `/learn.html?join=CODE`). For each class and lesson: every student × step (solved / in progress, wrong answers, hints, time), the class's wrong answers grouped by the misconception feedback they got, and any student's conversation replayed from the log.
-- `/learn.html`: students sign up or sign in, join classes, and open their assigned lessons. A signed-in student's lesson sessions are theirs; signed-out play is still logged, anonymously.
+- `/`: home. Sign in, then students see the lessons their classes assign (with their progress) and teachers go to the dashboard. A join link is `/?join=CODE`.
+- `/lesson.html?id=<lesson>`: a lesson. Signed-in students pick up at the first step they haven't solved and finish back at their lessons; anyone can also try it signed out.
+- `/teacher.html`: teachers sign up, create classes, assign lessons and share a join code. For each class and lesson: every student × step (solved / in progress, wrong answers, hints, time), the class's wrong answers grouped by the misconception feedback they got, and any student's conversation replayed from the log.
 - Accounts are email + password (scrypt), with an httpOnly session cookie. Everything lives in the same SQLite file (`server/db.ts`). The report is computed from the event log in `shared/report.ts`.
 
-To see the dashboard with data, seed a demo class (run once per database), then sign in as `teacher@demo.test` / `demo-password`:
+To see the dashboard with data, seed a demo class (run once per database), then sign in at `/` as `teacher@demo.test` / `demo-password`:
 
 ```bash
 node --import tsx server/seed.ts

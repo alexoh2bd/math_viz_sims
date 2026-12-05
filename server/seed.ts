@@ -2,7 +2,7 @@
 //
 //   node --import tsx server/seed.ts            (uses DB_PATH, default data/sessions.db)
 //
-// Sign in at /teacher.html as teacher@demo.test / demo-password. Students sign
+// Sign in at / as teacher@demo.test / demo-password. Students sign
 // in with <first name>@demo.test and the same password. Run it once per database.
 
 import { randomUUID } from "node:crypto";
@@ -16,7 +16,7 @@ const PASSWORD = "demo-password";
 const db = openDb(process.env.DB_PATH ?? "data/sessions.db");
 
 if (db.prepare("SELECT 1 FROM users WHERE email = ?").get("teacher@demo.test")) {
-  console.log("The demo class is already here. Sign in at /teacher.html as teacher@demo.test / demo-password.");
+  console.log("The demo class is already here. Sign in at / as teacher@demo.test / demo-password.");
   process.exit(0);
 }
 

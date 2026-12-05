@@ -4,7 +4,7 @@
 //
 // The address says what's open: #<class>/<lesson>/<student>, each part optional.
 
-import { Check, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, Plus, RotateCcw, X } from "lucide";
+import { Check, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, Play, Plus, RotateCcw, X } from "lucide";
 import type { CatalogLesson, ClassDetail, ClassSummary } from "../../server/classes.ts";
 import type { Report, ReplaySession, StepSummary, StudentStep } from "../../shared/report.ts";
 import { ago, api, ApiError, authPage, brand, button, duration, el, icon, me, showFailure, signOut, type User } from "./account.ts";
@@ -71,7 +71,7 @@ async function start() {
     return;
   }
   if (u.role !== "teacher") {
-    location.replace("/learn.html");
+    location.replace("/");
     return;
   }
   user = u;
@@ -157,7 +157,7 @@ function renderNoClasses() {
 
 // ---------- a class ----------
 
-const joinLink = (code: string) => `${location.origin}/learn.html?join=${code}`;
+const joinLink = (code: string) => `${location.origin}/?join=${code}`;
 
 async function renderClass(classId: string, r: Route) {
   let detail: ClassDetail;
@@ -191,6 +191,7 @@ async function renderClass(classId: string, r: Route) {
         go({ classId, lessonId: l.id });
       }),
     ),
+    ...(lesson ? [openLesson(lesson.id)] : []),
   );
 
   const body: HTMLElement[] = [];
@@ -213,6 +214,13 @@ async function renderClass(classId: string, r: Route) {
   page().replaceChildren(head, tabs, ...body);
   shownPage = `${classId}/${lesson?.id ?? ""}`;
   await syncStudent(r);
+}
+
+/** The lesson as students see it, to try it yourself. */
+function openLesson(lessonId: string) {
+  const a = el("a", "tab open", icon(Play), "Open lesson");
+  a.href = `/lesson.html?id=${encodeURIComponent(lessonId)}`;
+  return a;
 }
 
 /** Opens the replay drawer for the student in the address, and marks their row. */

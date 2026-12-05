@@ -199,6 +199,18 @@ export function classRoutes(db: DatabaseSync) {
     return c.json({ classId: cls.id, className: cls.name });
   });
 
+  // The steps the signed-in student has solved in a lesson, so the lesson picks up where they left off.
+  // Signed out, or a teacher previewing: nothing yet.
+  app.get("/progress/:lessonId", (c) => {
+    const lesson = findLesson(c.req.param("lessonId"));
+    if (!lesson) return c.json({ error: "No such lesson." }, 404);
+    const user = currentUser(db, c);
+    if (user?.role !== "student") return c.json({ solved: [] });
+    const me: ReportStudent = { id: user.id, name: user.name, email: user.email };
+    const row = buildReport(lesson, [me], lessonEvents([me.id], lesson.id)).students[0]!;
+    return c.json({ solved: lesson.steps.filter((_, i) => row.steps[i]!.status === "solved").map((s) => s.id) });
+  });
+
   app.get("/assignments", (c) => {
     const user = signedIn(c, "student");
     if (user instanceof Response) return user;

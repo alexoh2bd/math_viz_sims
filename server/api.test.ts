@@ -146,6 +146,18 @@ describe("classes", () => {
     expect(((await ana.get("/assignments")).body as Assignment[])[0]!.lessons).toEqual([]);
   });
 
+  it("tells the lesson which steps a student has solved, so it can pick up where they left off", async () => {
+    const ana = await signUp("student", "Ana");
+    expect((await ana.get("/progress/cubic-swirl")).body).toEqual({ solved: [] });
+    play(ana.user.id, [["step_enter", { step: "spin" }], ["step_solved", { step: "spin" }], ["step_enter", { step: "curl" }], ["step_solved", { step: "curl" }]]);
+    expect((await ana.get("/progress/cubic-swirl")).body).toEqual({ solved: ["spin", "curl"] });
+
+    // Signed out, or a teacher looking at the lesson: a fresh start.
+    expect((await browser().get("/progress/cubic-swirl")).body).toEqual({ solved: [] });
+    expect((await (await signUp("teacher", "Rivera")).get("/progress/cubic-swirl")).body).toEqual({ solved: [] });
+    expect((await ana.get("/progress/nope")).status).toBe(404);
+  });
+
   it("reports progress and replays each student's conversation", async () => {
     const teacher = await signUp("teacher", "Rivera");
     const cls = (await teacher.post("/classes", { name: "Calculus III" })).body as ClassSummary;

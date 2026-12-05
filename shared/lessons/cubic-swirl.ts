@@ -3,7 +3,9 @@ import type { Lesson } from "../lesson.ts";
 export const cubicSwirl: Lesson = {
   id: "cubic-swirl",
   title: "Circulation of a cubic swirl",
+  topic: "Green's theorem",
   intro: "We're going to find how hard this swirling field pushes you around the unit circle.",
+  outro: "That's the whole problem: $\\oint_C -y^3\\,dx + x^3\\,dy = \\tfrac{3\\pi}{2}$.",
   problem:
     "Find the circulation of $\\mathbf F = (-y^3,\\ x^3)$ counter-clockwise around the unit circle $C$: $\\oint_C -y^3\\,dx + x^3\\,dy$.",
   field: {

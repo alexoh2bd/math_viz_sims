@@ -90,6 +90,8 @@ input::placeholder { color: var(--faint); }
 .tab[aria-current] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 500; }
 .tab.add span { display: inline-flex; align-items: center; gap: 6px; }
 .tab svg { width: 14px; height: 14px; stroke-width: 1.8; }
+.tab.open { margin-left: auto; }
+.try { margin-top: -16px; }
 
 .section { margin-top: 32px; animation: rise 400ms var(--ease) both; }
 .section + .section { animation-delay: 60ms; }

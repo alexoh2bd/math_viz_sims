@@ -1,7 +1,7 @@
-// The student's home: sign in (or sign up from a join link), join classes, and
-// open the lessons your teachers assigned.
+// Home, at /: sign in (or sign up from a join link), then a student's lessons
+// from their classes; teachers go on to their dashboard.
 //
-// A join link is /learn.html?join=CODE: after signing in, you're in the class.
+// A join link is /?join=CODE: after signing in, you're in the class.
 
 import { ArrowRight, LogOut } from "lucide";
 import type { Assignment } from "../../server/classes.ts";
@@ -10,11 +10,7 @@ import { api, authPage, brand, button, el, icon, me, showFailure, signOut, type 
 const root = document.getElementById("root")!;
 const params = new URLSearchParams(location.search);
 
-/**
- * The lesson page for a lesson. index.html plays the one demo lesson for now;
- * once there are more, client/src/main.ts should pick `lessons[?lesson]`.
- */
-const lessonUrl = (id: string) => `/?lesson=${encodeURIComponent(id)}`;
+const lessonUrl = (id: string) => `/lesson.html?id=${encodeURIComponent(id)}`;
 
 async function start() {
   const user = await me();
@@ -29,6 +25,7 @@ async function start() {
         signin: { title: joining ?? "Sign in to your lessons", sub: cls ? `With ${cls.teacher}. Sign in to join.` : undefined },
         signup: { title: joining ?? "Create your account", sub: cls ? `With ${cls.teacher}.` : "Then join your class with the code your teacher gave you." },
         onDone: () => start().catch((err: unknown) => showFailure(root, err)),
+        footer: code ? undefined : tryLink(),
       }),
     );
     return;
@@ -48,6 +45,13 @@ async function start() {
     history.replaceState(null, "", location.pathname); // don't join again on reload
   }
   await renderHome(user, notice);
+}
+
+/** For a demo without an account: the lesson, played anonymously. */
+function tryLink() {
+  const a = el("a", "link", "Try a lesson without an account");
+  a.href = "/lesson.html";
+  return el("p", "muted try", a);
 }
 
 async function renderHome(user: User, notice: string | null) {

@@ -90,6 +90,8 @@ export function authPage(opts: {
   signin: AuthCopy;
   signup: AuthCopy;
   onDone: (user: User) => void;
+  /** Shown under the form. */
+  footer?: Node;
 }): HTMLElement {
   let mode = opts.mode;
   const root = el("main", "auth");
@@ -151,6 +153,7 @@ export function authPage(opts: {
         el("div", "auth-head", el("b", "", copy.title), ...(copy.sub ? [el("p", "muted", copy.sub)] : [])),
         form,
         el("p", "muted switch", mode === "signin" ? "New here? " : "Have an account? ", toggle),
+        ...(opts.footer ? [opts.footer] : []),
       ),
     );
     requestAnimationFrame(() => (mode === "signup" ? name : email).focus()); // once the page is in the document

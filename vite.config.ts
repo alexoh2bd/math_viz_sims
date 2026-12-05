@@ -8,12 +8,12 @@ export default defineConfig({
   build: {
     outDir: "../dist",
     emptyOutDir: true,
-    // One entry per page: the lesson, the teacher dashboard, the student's lessons.
+    // One entry per page: home (sign in, a student's lessons), a lesson, the teacher dashboard.
     rolldownOptions: {
       input: {
-        lesson: resolve(import.meta.dirname, "client/index.html"),
+        home: resolve(import.meta.dirname, "client/index.html"),
+        lesson: resolve(import.meta.dirname, "client/lesson.html"),
         teacher: resolve(import.meta.dirname, "client/teacher.html"),
-        learn: resolve(import.meta.dirname, "client/learn.html"),
       },
     },
   },

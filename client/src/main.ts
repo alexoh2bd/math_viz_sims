@@ -1,10 +1,11 @@
-import { ArrowRight, ArrowUp, Box, Check, createElement, Disc3, Eraser, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
+import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
 import { checkAnswer } from "../../shared/answer.ts";
 import type { CheckResult, Layer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
-import { cubicSwirl } from "../../shared/lessons/cubic-swirl.ts";
+import { lessons } from "../../shared/lessons/index.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
 import { checkTask, type SceneTask, TASK_TOOL, type TaskKind } from "../../shared/tasks.ts";
+import { me, type User } from "./account.ts";
 import { mountModelSwitch } from "./chatgpt.ts";
 import { startSession } from "./log.ts";
 import { Mic, type MicState } from "./mic.ts";
@@ -14,7 +15,11 @@ import { askTutor, type ChatLine } from "./tutor.ts";
 import { Voice } from "./voice.ts";
 import { Waveform } from "./waveform.ts";
 
-const lesson = cubicSwirl;
+// /lesson.html?id=<lesson id>; an unknown or missing id plays the first lesson.
+const requested = new URLSearchParams(location.search).get("id");
+const lesson = requested && Object.hasOwn(lessons, requested) ? lessons[requested]! : Object.values(lessons)[0]!;
+/** Who is signed in, if anyone; their progress is saved and they finish back at their lessons. */
+let user: User | null = null;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Which model the tutor runs on, picked in the chat header. */
@@ -39,6 +44,9 @@ const readouts = new Set<Readout>();
 let tries = 0;
 
 $("title").textContent = lesson.title;
+$("topic").textContent = lesson.topic;
+document.title = `${lesson.title} · Math Viz Sims`;
+$("back").append(icon(ChevronLeft));
 $("send").append(icon(ArrowUp));
 $("hint").append(icon(Lightbulb));
 
@@ -355,7 +363,7 @@ function markSolved(step: Step) {
   solved.add(step.id);
   const last = current === lesson.steps.length - 1;
   const lines = [step.insight];
-  if (last) lines.push("That's the whole problem: $\\oint_C -y^3\\,dx + x^3\\,dy = \\tfrac{3\\pi}{2}$.");
+  if (last) lines.push(lesson.outro);
   setTask(null);
   tutorSays(lines, { tone: "right" });
   run(step.onSolved);
@@ -385,12 +393,15 @@ hintBtn.addEventListener("click", () => {
 function renderNext() {
   const next = $<HTMLButtonElement>("next");
   const following = lesson.steps[current + 1];
-  next.replaceChildren(following ? `Next: ${following.title}` : "Start over", icon(following ? ArrowRight : RotateCcw));
+  if (following) next.replaceChildren(`Next: ${following.title}`, icon(ArrowRight));
+  else if (user) next.replaceChildren("Back to your lessons", icon(ArrowRight));
+  else next.replaceChildren("Start over", icon(RotateCcw));
   next.focus({ preventScroll: true });
 }
 $("next").addEventListener("click", () => {
   voice.stop();
   if (current + 1 < lesson.steps.length) enterStep(current + 1);
+  else if (user) location.href = "/";
   else location.reload();
 });
 
@@ -698,5 +709,24 @@ setInterval(() => {
 
 // ---------- start ----------
 
-tutorSays(["Here's the problem we'll work through together.", lesson.problem], { spoken: lesson.intro });
-enterStep(0);
+async function start() {
+  const [signedIn, progress] = await Promise.all([
+    me().catch(() => null),
+    fetch(`/api/progress/${encodeURIComponent(lesson.id)}`)
+      .then((r) => r.json() as Promise<{ solved?: string[] }>)
+      .catch(() => ({ solved: [] as string[] })),
+  ]);
+  user = signedIn;
+  // Pick up at the first step not yet solved. With every step done, the lesson starts over, for review.
+  const done = lesson.steps.filter((s) => progress.solved?.includes(s.id));
+  const resumeAt = lesson.steps.findIndex((s) => !done.includes(s));
+  if (done.length && resumeAt > 0) {
+    for (const s of done) solved.add(s.id);
+    tutorSays(["Welcome back. Here's where we are.", lesson.problem], { spoken: "Welcome back. Let's pick up where you left off." });
+    enterStep(resumeAt);
+  } else {
+    tutorSays(["Here's the problem we'll work through together.", lesson.problem], { spoken: lesson.intro });
+    enterStep(0);
+  }
+}
+void start();

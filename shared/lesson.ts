@@ -109,6 +109,10 @@ export type Lesson = {
   problem: string;
   /** What the tutor says aloud before the problem: one short line. */
   intro: string;
+  /** Said after the last step: the whole problem, answered. Inline TeX between $...$. */
+  outro: string;
+  /** The subject, shown above the title. */
+  topic: string;
   field: Field;
   region: { radius: number; radiusRange: [number, number] };
   /** Curl is drawn as height × this. */
