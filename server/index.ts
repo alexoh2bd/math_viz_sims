@@ -1,22 +1,38 @@
 import { randomUUID } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
+import { createChatGptAuth } from "./chatgpt-auth.ts";
+import { createChatGptModel } from "./chatgpt-model.ts";
+import { chatgptRoutes, tutorProvider } from "./chatgpt-routes.ts";
 import { openDb } from "./db.ts";
 import { createTts } from "./tts.ts";
 import { createStt } from "./stt.ts";
+import { createOpenRouterModel } from "./openrouter.ts";
 import { createTutor } from "./tutor.ts";
 
 const port = Number(process.env.PORT ?? 8811);
 const db = openDb(process.env.DB_PATH ?? "data/sessions.db");
 
+const chatgptAuth = createChatGptAuth({
+  file: process.env.CHATGPT_AUTH_PATH ?? "data/chatgpt-auth.json",
+  appUrl: process.env.APP_URL ?? "http://localhost:5173/",
+});
+const openRouterKey = process.env.OPENROUTER_API_KEY;
+// TUTOR_PROVIDER=chatgpt: the signed-in ChatGPT plan; otherwise OpenRouter, if it has a key.
+const tutorModel =
+  tutorProvider() === "chatgpt" ? createChatGptModel({ auth: chatgptAuth })
+  : openRouterKey ? createOpenRouterModel({ apiKey: openRouterKey })
+  : null;
+const tutor = createTutor({ model: tutorModel });
 const transcribe = createStt({ apiKey: process.env.ELEVENLABS_API_KEY });
-const tutor = createTutor({ apiKey: process.env.OPENROUTER_API_KEY });
 const speak = createTts({ apiKey: process.env.ELEVENLABS_API_KEY, cacheDir: process.env.TTS_CACHE_DIR ?? "data/tts" });
 
 const app = new Hono();
 
+app.route("/api/chatgpt", chatgptRoutes(chatgptAuth));
+
 app.get("/api/health", (c) =>
-  c.json({ ok: true, tutor: Boolean(process.env.OPENROUTER_API_KEY), voice: Boolean(process.env.ELEVENLABS_API_KEY) }),
+  c.json({ ok: true, tutor: tutorModel ? tutorProvider() : false, voice: Boolean(process.env.ELEVENLABS_API_KEY) }),
 );
 
 // GET so an <audio> element can stream it directly. `text` is tutor text with $TeX$.

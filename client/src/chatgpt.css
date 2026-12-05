@@ -1,0 +1,25 @@
+.cgpt { display: grid; gap: 8px; font: 400 13px/1.45 Geist, system-ui, sans-serif; color: #63635e; }
+
+/* OpenAI's approved "Continue with ChatGPT" format, white variant. */
+.cgpt-continue {
+  display: inline-flex; align-items: center; justify-content: center; gap: 12px;
+  justify-self: start; min-width: 242px; height: 45px; padding: 0 20px; white-space: nowrap;
+  border: 1px solid rgba(33, 32, 28, 0.14); border-radius: 12px; background: #fff;
+  color: #000; font: 500 15px/18px Inter, Geist, system-ui, sans-serif; letter-spacing: 0; text-decoration: none;
+  transition: border-color 160ms ease;
+}
+.cgpt-continue:hover { border-color: rgba(33, 32, 28, 0.28); }
+.cgpt-continue img { flex: none; width: 21px; height: 21px; }
+
+.cgpt-row { display: flex; align-items: center; gap: 12px; min-height: 24px; }
+.cgpt-state { display: inline-flex; align-items: center; gap: 8px; color: #21201c; }
+.cgpt-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fa7046; }
+.cgpt-state.off::before { background: #a3a29d; }
+.cgpt-link { padding: 0; border: 0; background: none; color: #63635e; font: inherit; text-decoration: none; cursor: pointer; }
+.cgpt-link:hover { color: #21201c; }
+.cgpt-row .cgpt-link:last-child { margin-left: auto; }
+
+.cgpt-welcome { display: grid; gap: 4px; padding: 12px 14px; border: 1px solid rgba(33, 32, 28, 0.08); border-radius: 10px; background: #fff; }
+.cgpt-welcome b { font-weight: 500; color: #21201c; }
+.cgpt-welcome .cgpt-link { justify-self: start; margin-top: 4px; color: #c94a22; font-weight: 500; }
+.cgpt-note { margin: 0; }

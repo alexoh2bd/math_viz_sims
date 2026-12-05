@@ -5,6 +5,7 @@ import { cubicSwirl } from "../../shared/lessons/cubic-swirl.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
 import { checkTask, type SceneTask, TASK_TOOL, type TaskKind } from "../../shared/tasks.ts";
+import { mountChatGpt } from "./chatgpt.ts";
 import { startSession } from "./log.ts";
 import { Mic, type MicState } from "./mic.ts";
 import { MathScene } from "./scene.ts";
@@ -15,6 +16,8 @@ import { Waveform } from "./waveform.ts";
 
 const lesson = cubicSwirl;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+mountChatGpt(document.querySelector<HTMLElement>(".chat-head")!);
 const icon = (node: IconNode) => createElement(node, { "aria-hidden": "true" });
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children: (Node | string)[]) {
   const e = document.createElement(tag);

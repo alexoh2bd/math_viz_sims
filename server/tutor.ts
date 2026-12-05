@@ -2,8 +2,6 @@ import { LAYERS, type Lesson, type SceneAction, TARGETS, VIEWS } from "../shared
 import { lessons } from "../shared/lessons/index.ts";
 import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
 
-/** A cheap, fast model; answer checking never depends on it. */
-export const MODEL = "deepseek/deepseek-v4.1-flash-1017";
 const MAX_ROUNDS = 3;
 const MAX_HISTORY = 40;
 
@@ -39,31 +37,37 @@ export type TutorEvent =
   | { type: "error"; message: string }
   | { type: "done" };
 
-type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
-type ApiMessage =
-  | { role: "system" | "user"; content: string }
+// The conversation in OpenAI chat-completions shapes, which every tutor model speaks.
+export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+export type ChatMessage =
+  | { role: "user"; content: string }
   | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
+export type ChatTool = { type: "function"; function: { name: string; description: string; parameters: Record<string, unknown> } };
+
+/** The language model behind the tutor: one streamed completion, text as it comes and tool calls at the end. */
+export type TutorModel = {
+  streamChat(req: { system: string; messages: ChatMessage[]; tools: ChatTool[]; onText: (t: string) => void }): Promise<{ text: string; toolCalls: ToolCall[] }>;
+};
 
 /**
- * One Socratic tutor turn over OpenRouter. Text streams to the learner as it is
- * written; scene tool calls are checked here and passed on as scene actions.
+ * One Socratic tutor turn. Text streams to the learner as it is written;
+ * scene tool calls are checked here and passed on as scene actions. With no
+ * model configured, turns are refused.
  */
-export function createTutor(opts: { apiKey: string | undefined; fetch?: typeof fetch }) {
-  const doFetch = opts.fetch ?? fetch;
-
+export function createTutor(opts: { model: TutorModel | null }) {
   return async function respond(body: unknown): Promise<Response> {
     const req = parseRequest(body);
     if (typeof req === "string") return Response.json({ error: req }, { status: 400 });
-    if (!opts.apiKey) return Response.json({ error: "the tutor is not configured" }, { status: 503 });
+    if (!opts.model) return Response.json({ error: "the tutor is not configured" }, { status: 503 });
     const lesson = lessons[req.lessonId]!;
-    const apiKey = opts.apiKey;
+    const model = opts.model;
 
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
         const send = (e: TutorEvent) => controller.enqueue(new TextEncoder().encode(`${JSON.stringify(e)}\n`));
         try {
-          await runTurn(lesson, req, apiKey, doFetch, send);
+          await runTurn(lesson, req, model, send);
         } catch (err) {
           console.error("tutor failed", err);
           send({ type: "error", message: "The tutor couldn't answer just now." });
@@ -76,16 +80,16 @@ export function createTutor(opts: { apiKey: string | undefined; fetch?: typeof f
   };
 }
 
-async function runTurn(lesson: Lesson, req: TutorRequest, apiKey: string, doFetch: typeof fetch, send: (e: TutorEvent) => void) {
-  const messages: ApiMessage[] = [
-    { role: "system", content: systemPrompt(lesson, req) },
-    ...req.history.slice(-MAX_HISTORY).map((l): ApiMessage => ({ role: l.role === "learner" ? "user" : "assistant", content: l.text })),
-  ];
+async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, send: (e: TutorEvent) => void) {
+  const system = systemPrompt(lesson, req);
+  const messages: ChatMessage[] = req.history
+    .slice(-MAX_HISTORY)
+    .map((l): ChatMessage => ({ role: l.role === "learner" ? "user" : "assistant", content: l.text }));
   if (req.nudge) messages.push({ role: "user", content: NUDGE_NOTE[req.nudge] });
   let taskSet = false;
   let wrote = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const { text, toolCalls } = await complete(messages, apiKey, doFetch, (t) => send({ type: "text", text: t }));
+    const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => send({ type: "text", text: t }) });
     if (text) wrote = true;
     if (!toolCalls.length) return;
     messages.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
@@ -115,66 +119,9 @@ async function runTurn(lesson: Lesson, req: TutorRequest, apiKey: string, doFetc
   }
 }
 
-/** One streamed completion. Calls onText for each piece of text; returns the whole text and tool calls. */
-async function complete(messages: ApiMessage[], apiKey: string, doFetch: typeof fetch, onText: (t: string) => void) {
-  const res = await doFetch("https://openrouter.ai/api/v1/chat/completions", {
-    method: "POST",
-    headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-    body: JSON.stringify({
-      model: MODEL,
-      stream: true,
-      // Thinking first costs seconds of silence; the lesson, not the model, decides what is right.
-      reasoning: { enabled: false },
-      // Providers for the same model differ a lot in time to first token; a reply that starts late feels broken.
-      provider: { sort: "latency" },
-      max_tokens: 400,
-      temperature: 0.5,
-      messages,
-      tools: TOOLS,
-    }),
-  });
-  if (!res.ok || !res.body) throw new Error(`openrouter ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`);
-
-  let text = "";
-  const calls: { id: string; name: string; args: string }[] = [];
-  const decoder = new TextDecoder();
-  let buffer = "";
-  for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-    buffer += decoder.decode(chunk, { stream: true });
-    let nl: number;
-    while ((nl = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, nl).trim();
-      buffer = buffer.slice(nl + 1);
-      if (!line.startsWith("data:")) continue; // blank lines and ": keep-alive" comments
-      const data = line.slice(5).trim();
-      if (data === "[DONE]") continue;
-      const json = JSON.parse(data) as {
-        error?: { message?: string };
-        choices?: { delta?: { content?: string | null; tool_calls?: { index: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[];
-      };
-      if (json.error) throw new Error(`openrouter: ${json.error.message ?? "error"}`);
-      const delta = json.choices?.[0]?.delta;
-      if (delta?.content) {
-        text += delta.content;
-        onText(delta.content);
-      }
-      for (const tc of delta?.tool_calls ?? []) {
-        const c = (calls[tc.index] ??= { id: "", name: "", args: "" });
-        if (tc.id) c.id = tc.id;
-        if (tc.function?.name) c.name += tc.function.name;
-        if (tc.function?.arguments) c.args += tc.function.arguments;
-      }
-    }
-  }
-  const toolCalls: ToolCall[] = calls
-    .filter((c) => c.name)
-    .map((c, i) => ({ id: c.id || `call_${i}`, type: "function", function: { name: c.name, arguments: c.args || "{}" } }));
-  return { text, toolCalls };
-}
-
 // ---------- scene tools ----------
 
-const TOOLS = [
+const TOOLS: ChatTool[] = [
   tool("highlight", "Make part of the scene pulse so the learner looks at it.", {
     target: { type: "string", enum: [...TARGETS], description: "region: the disk D; boundary or rim: the circle C; solid: the curl solid over D" },
   }),
@@ -203,7 +150,7 @@ const TOOLS = [
   ),
 ];
 
-function tool(name: string, description: string, properties: Record<string, object>, required = Object.keys(properties)) {
+function tool(name: string, description: string, properties: Record<string, object>, required = Object.keys(properties)): ChatTool {
   return { type: "function", function: { name, description, parameters: { type: "object", properties, required } } };
 }
 
