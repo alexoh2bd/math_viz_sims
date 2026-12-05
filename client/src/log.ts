@@ -1,5 +1,8 @@
 // Sends what happens in a lesson to the server's session log. Logging never
 // blocks or breaks the lesson: if the server is down, events are dropped.
+//
+// When the learner is signed in, the server attaches the session to them (via
+// the sign-in cookie), which is what their teacher's dashboard reads.
 
 function learnerId(): string {
   try {
@@ -24,10 +27,15 @@ export function startSession(lessonId: string) {
     .then((b: { id: string } | null) => b?.id ?? null)
     .catch(() => null);
 
+  // Events are sent one at a time so the server stores them in the order they
+  // happened (an answer before the step it solved), which the teacher report relies on.
+  let queue: Promise<unknown> = session;
+
   return function log(kind: string, payload: Record<string, unknown> = {}) {
-    void session.then((id) => {
+    queue = queue.then(async () => {
+      const id = await session;
       if (!id) return;
-      void fetch(`/api/sessions/${id}/events`, {
+      await fetch(`/api/sessions/${id}/events`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ kind, payload }),

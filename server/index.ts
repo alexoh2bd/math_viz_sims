@@ -1,12 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
+import { apiRoutes } from "./api.ts";
+import { currentUser } from "./auth.ts";
 import { openDb } from "./db.ts";
 
 const port = Number(process.env.PORT ?? 8811);
 const db = openDb(process.env.DB_PATH ?? "data/sessions.db");
 
 const app = new Hono();
+app.route("/api", apiRoutes(db));
 
 app.get("/api/health", (c) =>
   c.json({ ok: true, anthropicKey: Boolean(process.env.ANTHROPIC_API_KEY) }),
@@ -18,8 +21,8 @@ app.post("/api/sessions", async (c) => {
     return c.json({ error: "learnerId and lessonId are required" }, 400);
   }
   const id = randomUUID();
-  db.prepare("INSERT INTO sessions (id, learner_id, lesson_id, started_at) VALUES (?, ?, ?, ?)").run(
-    id, body.learnerId, body.lessonId, new Date().toISOString(),
+  db.prepare("INSERT INTO sessions (id, learner_id, user_id, lesson_id, started_at) VALUES (?, ?, ?, ?, ?)").run(
+    id, body.learnerId, currentUser(db, c)?.id ?? null, body.lessonId, new Date().toISOString(),
   );
   return c.json({ id });
 });
