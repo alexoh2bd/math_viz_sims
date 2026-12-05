@@ -2,15 +2,31 @@ import { randomUUID } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { openDb } from "./db.ts";
+import { createTts } from "./tts.ts";
+import { createStt } from "./stt.ts";
+import { createTutor } from "./tutor.ts";
 
 const port = Number(process.env.PORT ?? 8811);
 const db = openDb(process.env.DB_PATH ?? "data/sessions.db");
 
+const transcribe = createStt({ apiKey: process.env.ELEVENLABS_API_KEY });
+const tutor = createTutor({ apiKey: process.env.OPENROUTER_API_KEY });
+const speak = createTts({ apiKey: process.env.ELEVENLABS_API_KEY, cacheDir: process.env.TTS_CACHE_DIR ?? "data/tts" });
+
 const app = new Hono();
 
 app.get("/api/health", (c) =>
-  c.json({ ok: true, anthropicKey: Boolean(process.env.ANTHROPIC_API_KEY) }),
+  c.json({ ok: true, tutor: Boolean(process.env.OPENROUTER_API_KEY), voice: Boolean(process.env.ELEVENLABS_API_KEY) }),
 );
+
+// GET so an <audio> element can stream it directly. `text` is tutor text with $TeX$.
+app.get("/api/speech", (c) => speak(c.req.query("text") ?? ""));
+
+// One spoken turn from the learner: the raw recording in, { text } out.
+app.post("/api/transcribe", async (c) => transcribe(await c.req.arrayBuffer(), c.req.header("content-type") ?? ""));
+
+// One tutor turn, streamed back as newline-delimited JSON (see TutorEvent).
+app.post("/api/tutor", async (c) => tutor(await c.req.json().catch(() => null)));
 
 app.post("/api/sessions", async (c) => {
   const body = await c.req.json<{ learnerId?: unknown; lessonId?: unknown }>().catch(() => ({}) as Record<string, unknown>);

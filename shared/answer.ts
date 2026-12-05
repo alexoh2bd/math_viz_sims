@@ -68,10 +68,10 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
     case "expression": {
       if (!input.trim()) return { ok: false };
       const fn = parse(input);
-      if (!fn) return { ok: false, feedback: "I couldn't read that. Try something like 2x^2 + y." };
+      if (!fn) return { ok: false, unreadable: true, feedback: "I couldn't read that. Try something like 2x^2 + y." };
       const scope = Object.fromEntries(answer.vars.map((v) => [v, 0.7]));
       if (evalAt(fn, scope) === null) {
-        return { ok: false, feedback: `Write it using only ${answer.vars.join(" and ")}.` };
+        return { ok: false, unreadable: true, feedback: `Write it using only ${answer.vars.join(" and ")}.` };
       }
       if (sameExpression(input, answer.target, answer.vars)) return { ok: true };
       const m = answer.misconceptions?.find((mc) => sameExpression(input, mc.expr, answer.vars));
@@ -80,7 +80,7 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
     case "number": {
       if (!input.trim()) return { ok: false };
       const v = numberValue(input);
-      if (v === null) return { ok: false, feedback: "I need a number here, like 2.5 or 3pi/4." };
+      if (v === null) return { ok: false, unreadable: true, feedback: "I need a number here, like 2.5 or 3pi/4." };
       if (close(v, answer.target, answer.tolerance)) return { ok: true };
       const m = answer.misconceptions?.find((mc) => close(v, mc.value, answer.tolerance));
       return { ok: false, feedback: m?.feedback };

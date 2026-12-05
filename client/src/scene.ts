@@ -216,8 +216,7 @@ export class MathScene {
       `visible: ${[...this.visible].join(", ")}`,
       `paddle wheels: ${probes}`,
       `rings: ${s.rings}`,
-      `walker: ${(s.walk.progress * 100).toFixed(0)}% round, ${s.walk.laps} laps done, collected ${this.walked.toFixed(3)}`,
-      `circulation round C: ${this.circulation.toFixed(3)}; curl volume over D: ${this.volume.toFixed(3)}`,
+      `walker: ${(s.walk.progress * 100).toFixed(0)}% round, ${s.walk.laps} laps done`,
     ].join("\n");
   }
 

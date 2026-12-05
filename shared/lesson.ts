@@ -1,6 +1,6 @@
 // The lesson format. A lesson is one problem broken into steps. Everything the
 // learner sees and every check that decides "correct" lives here, so the tutor
-// (added later) only teaches: it never decides what is right.
+// only teaches: it never decides what is right.
 
 export type Field = {
   P: (x: number, y: number) => number;
@@ -10,17 +10,20 @@ export type Field = {
 };
 
 /** Things that can be drawn in the scene and switched on or off. */
-export type Layer = "arrows" | "region" | "boundary" | "wheels" | "solid" | "rings" | "walker";
+export const LAYERS = ["arrows", "region", "boundary", "wheels", "solid", "rings", "walker"] as const;
+export type Layer = (typeof LAYERS)[number];
 
 /** Things the learner can do to the scene in a step. */
 export type Tool = "probe" | "radius" | "rings" | "walk";
 
 export type Readout = "circulation" | "volume";
 
-export type View = "default" | "top" | "side";
+export const VIEWS = ["default", "top", "side"] as const;
+export type View = (typeof VIEWS)[number];
 
 /** Where a highlight or annotation points. */
-export type Target = "region" | "boundary" | "solid" | "rim";
+export const TARGETS = ["region", "boundary", "solid", "rim"] as const;
+export type Target = (typeof TARGETS)[number];
 
 /** Changes to the scene a step (and later the tutor) can make. */
 export type SceneAction =
@@ -39,7 +42,12 @@ export type SceneState = {
   walk: { progress: number; laps: number };
 };
 
-export type CheckResult = { ok: boolean; feedback?: string };
+export type CheckResult = {
+  ok: boolean;
+  feedback?: string;
+  /** The input isn't an answer of the right kind (a question, words, other variables): worth a conversation, not a mark. */
+  unreadable?: boolean;
+};
 
 export type Answer =
   | {

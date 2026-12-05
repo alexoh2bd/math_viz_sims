@@ -20,11 +20,13 @@ describe("expression answers", () => {
   });
 
   it("asks for x and y when another variable is used", () => {
-    expect(checkAnswer(curl, "3r^2", state)).toEqual({ ok: false, feedback: "Write it using only x and y." });
+    expect(checkAnswer(curl, "3r^2", state)).toEqual({ ok: false, unreadable: true, feedback: "Write it using only x and y." });
   });
 
   it("explains unreadable input", () => {
-    expect(checkAnswer(curl, "3x^^2", state).feedback).toMatch(/couldn't read/);
+    expect(checkAnswer(curl, "3x^^2", state)).toMatchObject({ ok: false, unreadable: true });
+    expect(checkAnswer(curl, "why is it squared?", state)).toMatchObject({ ok: false, unreadable: true });
+    expect(checkAnswer(curl, "3x^2 - 3y^2", state).unreadable).toBeUndefined();
   });
 
   it("rejects a wrong answer without inventing feedback", () => {

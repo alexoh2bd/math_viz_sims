@@ -13,9 +13,12 @@
   <div class="app">
     <aside class="chat">
       <header class="chat-head">
-        <div class="title">
-          <span class="topic">Green's theorem</span>
-          <b id="title"></b>
+        <div class="title-row">
+          <div class="title">
+            <span class="topic">Green's theorem</span>
+            <b id="title"></b>
+          </div>
+          <button type="button" class="icon-btn tip-below" id="voice"></button>
         </div>
         <div class="progress" aria-label="Progress">
           <div class="segs" id="steps"></div>
@@ -28,8 +31,15 @@
       <footer class="composer" id="composer">
         <div class="chips" id="chips"></div>
         <form class="compose" id="compose">
-          <input id="reply" autocomplete="off" spellcheck="false" aria-label="Your answer">
+          <div class="field">
+            <input id="reply" autocomplete="off" spellcheck="false" aria-label="Your answer">
+            <div class="listen" aria-hidden="true">
+              <button type="button" class="icon-btn cancel" id="micCancel" tabindex="-1" aria-label="Cancel" data-tip="Cancel (Esc)"></button>
+              <canvas class="wave" id="wave"></canvas>
+            </div>
+          </div>
           <button type="button" class="icon-btn" id="hint" aria-label="Get a hint" data-tip="Hint"></button>
+          <button type="button" class="icon-btn mic" id="mic" aria-label="Speak" data-tip="Speak"></button>
           <button type="submit" class="send" id="send" aria-label="Check answer"></button>
         </form>
         <div class="next-row" id="nextRow" hidden>
