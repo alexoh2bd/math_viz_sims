@@ -59,14 +59,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .msg { animation: rise 400ms var(--ease) both; }
 .msg p { margin: 0; }
 .msg p + p { margin-top: 8px; }
-.msg.tutor { display: grid; grid-template-columns: 24px 1fr; gap: 12px; }
-.avatar { width: 24px; height: 24px; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ffb39c, var(--coral) 60%, #e0582f); box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.15); margin-top: 1px; }
-.msg.tutor .avatar.hidden { visibility: hidden; }
-.avatar[data-speaking] { animation: speak 1.6s ease-in-out infinite; }
-@keyframes speak {
-  0%, 100% { transform: scale(1); box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.15), 0 0 0 0 rgba(250, 112, 70, 0.28); }
-  50% { transform: scale(1.06); box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.15), 0 0 0 6px rgba(250, 112, 70, 0); }
-}
 .msg.learner { align-self: flex-end; max-width: 80%; padding: 7px 12px; border-radius: 14px 14px 4px 14px; background: var(--sunken); }
 .msg.learner.mono { font-family: var(--mono); }
 .msg .tag { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-weight: 500; }
@@ -165,7 +157,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 /* ---------- canvas ---------- */
 .canvas {
-  position: relative; overflow: hidden;
+  position: relative; overflow: hidden; container: stage / inline-size;
   background-color: var(--canvas);
   background-image: radial-gradient(var(--dot) 1px, transparent 1.2px);
   background-size: 22px 22px;
@@ -180,6 +172,14 @@ button { -webkit-tap-highlight-color: transparent; }
 .note.ink { color: var(--pen); box-shadow: 0 0 0 1px rgba(47, 102, 224, 0.22), 0 6px 20px -6px rgba(47, 102, 224, 0.25); font: 500 12px Geist, system-ui, sans-serif; animation: ink-in 0.3s var(--ease) both; transition: opacity 0.4s var(--ease), filter 0.4s var(--ease); }
 .note.ink[data-fading="yes"] { opacity: 0; filter: blur(3px); }
 @keyframes ink-in { from { opacity: 0; translate: 0 6px; scale: 0.94; filter: blur(3px); } }
+
+/* The tutor's face, standing at the corner of the stage. Never in the way: clicks go through to the scene. */
+.mascot { position: absolute; left: 8px; bottom: 4px; z-index: 2; width: 168px; height: 168px; pointer-events: none; animation: rise 500ms var(--ease) both; }
+/* On a narrow stage it steps back, clear of the toolbar. */
+@container stage (max-width: 820px) { .mascot { width: 112px; height: 112px; left: 4px; } }
+/* Narrower still, it stands above the toolbar's row. */
+@container stage (max-width: 720px) { .mascot { bottom: 52px; } }
+.canvas .mascot canvas { position: relative; inset: auto; width: 100%; height: 100%; cursor: auto; }
 
 .float { background: var(--surface); border-radius: 12px; box-shadow: var(--shadow); }
 
@@ -197,6 +197,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .tool:active { transform: scale(0.96); }
 .tool[aria-pressed=true] { background: var(--ink); color: #fff; }
 .tool.icon { width: 32px; padding: 0; justify-content: center; }
+/* Switches (the mascot, sound) show their state in the icon, not as a pressed fill. */
+.tool.switch[aria-pressed=true]:not(:hover) { background: transparent; color: inherit; }
+.scene-tools { display: contents; }
 .tool.go { background: var(--ink); color: #fff; padding: 0 12px 0 10px; }
 .tool.go:hover { background: #3a3934; }
 .slider { display: inline-flex; align-items: center; gap: 10px; height: 32px; padding: 0 8px 0 10px; font-size: 13px; color: var(--muted); white-space: nowrap; }
@@ -226,23 +229,7 @@ button { -webkit-tap-highlight-color: transparent; }
   opacity: 0; pointer-events: none; transition: opacity 120ms var(--ease), translate 120ms var(--ease);
 }
 [data-tip]:hover::after { opacity: 1; translate: -50% 0; transition-delay: 400ms; }
-.tip-below/* A hands-on task from the tutor rises out of the toolbar, next to the tool it needs; once done its hand turns into a check and it leaves. */
-.task { position: absolute; bottom: 68px; left: 50%; z-index: 2; display: flex; align-items: center; gap: 10px; max-width: min(420px, calc(100% - 32px)); padding: 8px 14px 8px 8px; font-size: 14px; line-height: 1.4;
-  transform: translateX(-50%); transform-origin: 50% 100%; animation: task-in 360ms var(--ease) both; }
-.task .ic { position: absolute; left: 8px; top: 50%; width: 24px; height: 24px; margin-top: -12px; border-radius: 50%; display: grid; place-items: center;
-  transition: opacity 200ms var(--ease), transform 260ms var(--ease), filter 200ms var(--ease); }
-.task .ic svg { width: 14px; height: 14px; stroke-width: 1.8; }
-.task .ic-task { background: rgba(250, 112, 70, 0.12); color: var(--coral-ink); }
-.task .ic-done { background: var(--ok); color: #fff; opacity: 0; transform: scale(0.5); filter: blur(2px); }
-.task .text { padding-left: 34px; }
-.task[data-done] .ic-task { opacity: 0; transform: scale(0.5); filter: blur(2px); }
-.task[data-done] .ic-done { opacity: 1; transform: none; filter: none; }
-.task[data-done] .text { color: var(--muted); transition: color 200ms var(--ease); }
-.task[data-leaving] { animation: task-out 240ms var(--ease) both; }
-@keyframes task-in { from { opacity: 0; transform: translateX(-50%) translateY(8px) scale(0.96); filter: blur(4px); } }
-@keyframes task-out { to { opacity: 0; transform: translateX(-50%) translateY(4px) scale(0.97); filter: blur(4px); } }
-
-[data-tip]::after { bottom: auto; top: calc(100% + 8px); left: auto; right: 0; translate: 0 -4px; }
+.tip-below[data-tip]::after { bottom: auto; top: calc(100% + 8px); left: auto; right: 0; translate: 0 -4px; }
 .tip-below[data-tip]:hover::after { translate: 0 0; }
 
 .katex { font-size: 1.05em; }

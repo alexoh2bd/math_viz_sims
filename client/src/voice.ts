@@ -4,7 +4,7 @@ const MUTED_KEY = "voice-muted";
 export type VoiceCue = { at: number; run: () => void };
 
 /** A line to speak, or (with no audio) just cues to run when the voice gets there. */
-type Line = { audio: HTMLAudioElement | null; text: string; speaker: HTMLElement; cues: VoiceCue[] };
+type Line = { audio: HTMLAudioElement | null; text: string; cues: VoiceCue[]; metered?: boolean };
 
 /** Speech runs at about this many characters a second, for timing cues before the audio's length is known. */
 const CHARS_PER_SECOND = 15;
@@ -26,15 +26,34 @@ export class Voice {
   /** The browser refused to play before the learner interacted with the page. */
   private waitingForGesture = false;
   private readonly listeners: (() => void)[] = [];
+  /** For measuring how loud the voice is. Made on the learner's first gesture, since browsers start audio only then. */
+  private meter: { ctx: AudioContext; analyser: AnalyserNode; samples: Float32Array<ArrayBuffer> } | null = null;
 
   constructor() {
     const resume = () => {
+      this.startMeter();
       if (!this.waitingForGesture) return;
       this.waitingForGesture = false;
       this.next();
     };
     document.addEventListener("pointerdown", resume, true);
     document.addEventListener("keydown", resume, true);
+  }
+
+  /**
+   * Whether a line is playing now, and how loud (0..1). The loudness is null when
+   * it can't be measured, for instance before the learner's first click or key.
+   */
+  get speech(): { speaking: boolean; level: number | null } {
+    const line = this.current;
+    const speaking = Boolean(line?.audio && !line.audio.paused);
+    if (!speaking || !this.meter || !line?.metered) return { speaking, level: null };
+    const { analyser, samples } = this.meter;
+    analyser.getFloatTimeDomainData(samples);
+    let sum = 0;
+    for (const v of samples) sum += v * v;
+    // Speech sits around 0.05 to 0.2 RMS; map that onto most of 0..1.
+    return { speaking, level: Math.min(1, Math.sqrt(sum / samples.length) * 5) };
   }
 
   /** Speaking, or with lines still to say. */
@@ -46,15 +65,15 @@ export class Voice {
     this.listeners.push(fn);
   }
 
-  /** Queue a line of tutor text ($TeX$ allowed). `speaker` shows that it is talking; `cues` run as it gets to them. */
-  say(text: string, speaker: HTMLElement, cues: VoiceCue[] = []) {
+  /** Queue a line of tutor text ($TeX$ allowed); `cues` run as it gets to them. */
+  say(text: string, cues: VoiceCue[] = []) {
     if (this.muted) {
       runAll(cues);
       return;
     }
     const audio = text.trim() ? new Audio(`/api/speech?text=${encodeURIComponent(text)}`) : null;
     if (audio) audio.preload = "auto";
-    this.queue.push({ audio, text, speaker, cues: [...cues].sort((a, b) => a.at - b.at) });
+    this.queue.push({ audio, text, cues: [...cues].sort((a, b) => a.at - b.at) });
     if (!this.current && !this.waitingForGesture) this.next();
   }
 
@@ -87,6 +106,7 @@ export class Voice {
       return;
     }
     const audio = line.audio;
+    this.meterLine(line);
     const done = () => {
       if (this.current !== line) return;
       runAll(line.cues.splice(0));
@@ -97,11 +117,9 @@ export class Voice {
     audio.addEventListener("ended", done);
     audio.addEventListener("error", done);
     audio.addEventListener("playing", () => this.follow(line), { once: true });
-    line.speaker.dataset.speaking = "";
     audio.play().catch((err: unknown) => {
       if (this.current !== line) return;
       if (err instanceof DOMException && err.name === "NotAllowedError") {
-        delete line.speaker.dataset.speaking;
         this.queue.unshift(line);
         this.current = null;
         this.waitingForGesture = true;
@@ -126,9 +144,30 @@ export class Voice {
     tick();
   }
 
+  private startMeter() {
+    if (this.meter) {
+      if (this.meter.ctx.state === "suspended") void this.meter.ctx.resume();
+      return;
+    }
+    const ctx = new AudioContext();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 1024;
+    analyser.connect(ctx.destination);
+    this.meter = { ctx, analyser, samples: new Float32Array(analyser.fftSize) };
+  }
+
+  /**
+   * Plays the line through the meter. Only while the meter is running: audio
+   * routed into a suspended context would be silent, so otherwise it plays as is.
+   */
+  private meterLine(line: Line) {
+    if (!line.audio || line.metered || this.meter?.ctx.state !== "running") return;
+    this.meter.ctx.createMediaElementSource(line.audio).connect(this.meter.analyser);
+    line.metered = true;
+  }
+
   private release(line: Line) {
     line.cues = [];
-    delete line.speaker.dataset.speaking;
     if (!line.audio) return;
     line.audio.pause();
     line.audio.removeAttribute("src");

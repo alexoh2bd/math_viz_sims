@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
+import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Eye, EyeClosed, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
 import { checkAnswer, typedChoice } from "../../shared/answer.ts";
 import type { CheckResult, Layer, NotTheAnswer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
 import { lessons } from "../../shared/lessons/index.ts";
@@ -9,6 +9,7 @@ import { me, type User } from "./account.ts";
 import { mountModelSwitch } from "./chatgpt.ts";
 import { startSession } from "./log.ts";
 import { Mic, type MicState } from "./mic.ts";
+import { Mascot } from "./mascot.ts";
 import { MathScene } from "./scene.ts";
 import { setTex } from "./tex.ts";
 import { Sounds } from "./sounds.ts";
@@ -76,9 +77,6 @@ $("hint").append(icon(Lightbulb));
 // ---------- the conversation ----------
 
 const thread = $("thread");
-let lastSpeaker: "tutor" | "learner" | null = null;
-/** The avatar shown for the current run of tutor messages; it animates while the voice speaks. */
-let tutorAvatar: HTMLElement | null = null;
 
 function scrollDown() {
   requestAnimationFrame(() => thread.scrollTo({ top: thread.scrollHeight }));
@@ -96,19 +94,16 @@ const TAG_FOR_TUTOR: Record<Tone, string> = { hint: "Hint:", wrong: "Not quite."
 /** The conversation as the tutor model sees it. */
 const history: ChatLine[] = [];
 
-/** Adds an empty tutor message to the thread; returns its body and the avatar that speaks for it. */
+/** Adds an empty tutor message to the thread; returns its body. */
 function tutorMessage(tone?: Tone) {
   const body = el("div", "body");
   if (tone) {
     const [label, ic] = TAGS[tone];
     body.append(el("span", "tag", icon(ic), label));
   }
-  const avatar = el("span", lastSpeaker === "tutor" ? "avatar hidden" : "avatar");
-  if (lastSpeaker !== "tutor" || !tutorAvatar) tutorAvatar = avatar;
-  thread.append(el("div", `msg tutor${tone ? ` ${tone}` : ""}`, avatar, body));
-  lastSpeaker = "tutor";
+  thread.append(el("div", `msg tutor${tone ? ` ${tone}` : ""}`, body));
   scrollDown();
-  return { body, speaker: tutorAvatar };
+  return body;
 }
 
 /**
@@ -119,7 +114,7 @@ function tutorMessage(tone?: Tone) {
 function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string } = {}) {
   const { tone } = opts;
   const lines = Array.isArray(text) ? text : [text];
-  const { body, speaker } = tutorMessage(tone);
+  const body = tutorMessage(tone);
   for (const t of lines) {
     const p = el("p");
     setTex(p, t);
@@ -127,7 +122,7 @@ function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string
   }
   lastWords = "lesson";
   history.push({ role: "tutor", text: [tone ? TAG_FOR_TUTOR[tone] : "", ...lines].filter(Boolean).join(" ") });
-  if (opts.spoken) voice.say(opts.spoken, speaker);
+  if (opts.spoken) voice.say(opts.spoken);
 }
 
 function learnerSays(text: string, mono: boolean, spoken = false) {
@@ -136,7 +131,6 @@ function learnerSays(text: string, mono: boolean, spoken = false) {
   scene.fadeInk();
   thread.append(el("div", `msg learner${mono ? " mono" : ""}${spoken ? " spoken" : ""}`, text));
   history.push({ role: "learner", text });
-  lastSpeaker = "learner";
   scrollDown();
 }
 
@@ -147,13 +141,14 @@ function learnerDid(text: string, forTutor: string) {
   scene.fadeInk();
   thread.append(el("div", "msg learner action", icon(Hand), text));
   history.push({ role: "learner", text: `(In the scene) ${forTutor}` });
-  lastSpeaker = "learner";
   scrollDown();
 }
 
 // ---------- the tutor model ----------
 
 let tutorTurn: AbortController | null = null;
+/** The turn whose first words have arrived; until then, the tutor is thinking. */
+let tutorHeardFrom: AbortController | null = null;
 
 function stopTutor() {
   tutorTurn?.abort();
@@ -172,8 +167,7 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
   stopTutor();
   const turn = new AbortController();
   tutorTurn = turn;
-  const before = { lastSpeaker, tutorAvatar };
-  const { body, speaker } = tutorMessage();
+  const body = tutorMessage();
   const p = el("p", "typing");
   body.append(p);
   scene.fadeInk();
@@ -181,7 +175,7 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
   let said = "";
   /** Both parts as the tutor wrote them, cues included, for the tutor to see again next turn. */
   const raw = { say: "", write: "" };
-  const sentences = new SentenceSplitter<() => void>((s, cues) => voice.say(s, speaker, cues.map((c) => ({ at: c.at, run: c.item }))));
+  const sentences = new SentenceSplitter<() => void>((s, cues) => voice.say(s, cues.map((c) => ({ at: c.at, run: c.item }))));
   const actions: SceneAction[] = [];
   const { ok } = await askTutor(
     {
@@ -192,6 +186,7 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
     {
       say: (t) => {
         if (turn.signal.aborted) return;
+        tutorHeardFrom = turn;
         said += t;
         raw.say += t;
         lastWords = "tutor";
@@ -199,6 +194,8 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
       },
       text: (t) => {
         if (turn.signal.aborted) return;
+        tutorHeardFrom = turn;
+        if (voice.muted) mascot.chatter();
         text += t;
         raw.write += t;
         lastWords = "tutor";
@@ -237,7 +234,6 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
       setTex(p, text);
     } else {
       p.closest(".msg")?.remove();
-      ({ lastSpeaker, tutorAvatar } = before);
     }
     written = text;
   }
@@ -248,7 +244,6 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
 function stepDivider(i: number, step: Step) {
   const b = el("b", "", step.title);
   thread.append(el("div", "divider", `Step ${i + 1}`, " · ", b));
-  lastSpeaker = null;
 }
 
 // ---------- steps ----------
@@ -476,6 +471,7 @@ function judge(step: Step, input: string, r: CheckResult) {
     return;
   }
   tries += 1;
+  mascot.react("wrong");
   const byTutor = !r.feedback || tries >= STUCK_AFTER;
   log("answer", { step: step.id, input, ok: false, feedback: r.feedback ?? null, reply: byTutor ? "tutor" : "feedback" });
   sounds.wrong();
@@ -497,6 +493,7 @@ const REVEAL_PAUSE_MS = 700;
 function markSolved(step: Step) {
   if (solved.has(step.id)) return;
   solved.add(step.id);
+  mascot.react(current === lesson.steps.length - 1 ? "celebrate" : "correct");
   setTask(null);
   log("step_solved", { step: step.id, hints: hintsShown.get(step.id) ?? 0 });
   voice.stop();
@@ -524,7 +521,7 @@ function markSolved(step: Step) {
 function finishLesson() {
   if (closing === "done") return;
   closing = "done";
-  const { body } = tutorMessage();
+  const body = tutorMessage();
   const outro = el("p");
   setTex(outro, lesson.outro);
   const list = el("ul", "recap");
@@ -756,6 +753,7 @@ function finishTask(c: SceneChange) {
   taskCard.dataset.done = "";
   taskTimer = window.setTimeout(leaveTaskCard, 1200);
   log("task_done", { step: lesson.steps[current]!.id, task: t, did });
+  mascot.react("nod");
   learnerDid(did, `Done: "${t.prompt}". ${did}.`);
   void askTheTutor();
 }
@@ -858,6 +856,35 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && mic.state === "listening") mic.cancel();
 });
 
+// ---------- the tutor's companion ----------
+
+const mascot = new Mascot($("mascot"), {
+  mood: () =>
+    tutorTurn && tutorHeardFrom !== tutorTurn ? "thinking"
+    : mic.state !== "idle" || (document.activeElement === reply && reply.value.trim()) ? "listening"
+    : "idle",
+  speech: () => voice.speech,
+  focus: () => scene.focus(),
+});
+
+const MASCOT_HIDDEN_KEY = "mascot-hidden";
+const mascotBtn = $<HTMLButtonElement>("mascotToggle");
+function showMascot(on: boolean) {
+  mascot.show(on);
+  localStorage.setItem(MASCOT_HIDDEN_KEY, on ? "0" : "1");
+  const label = on ? "Hide mascot" : "Show mascot";
+  mascotBtn.replaceChildren(icon(on ? Eye : EyeClosed));
+  mascotBtn.setAttribute("aria-label", label);
+  mascotBtn.setAttribute("aria-pressed", String(on));
+  mascotBtn.dataset.tip = label;
+}
+mascotBtn.addEventListener("click", () => {
+  const on = mascotBtn.getAttribute("aria-pressed") !== "true";
+  showMascot(on);
+  log("mascot", { on });
+});
+showMascot(localStorage.getItem(MASCOT_HIDDEN_KEY) !== "1");
+
 // ---------- speaking up unprompted ----------
 
 /** Quiet this long on an unsolved step, and the tutor speaks up. */
@@ -881,6 +908,7 @@ function speakUp(why: "idle" | "fidgeting") {
   if (solved.has(step.id) || nudged.has(why) || busy()) return false;
   nudged.add(why);
   log("nudge", { step: step.id, why });
+  mascot.react("nudge");
   void askTheTutor({ nudge: why });
   return true;
 }

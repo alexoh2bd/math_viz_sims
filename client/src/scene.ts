@@ -72,8 +72,13 @@ type Ink = {
   draw: number;
   /** Poses the mark `t` seconds into its life (t >= 0); returns the opacity it should have. */
   pose: (t: number, dt: number) => number;
+  /** Where the eye goes on this mark: the drawing tip while it draws, then the spot it marks. */
+  at: () => THREE.Vector3;
   fadeFrom?: number;
 };
+
+/** How long after a mark is drawn the tutor keeps looking at it. */
+const LOOK_SECONDS = 2.5;
 
 export class MathScene {
   readonly state: SceneState;
@@ -596,12 +601,15 @@ export class MathScene {
     };
     let draw = 0.4;
     let pose: Ink["pose"];
+    let at: Ink["at"];
     let label: HTMLElement | undefined;
 
     switch (mark.kind) {
       case "point": {
         const [x, y] = mark.at;
-        ({ draw, pose } = this.inkPoint(obj, mat, V(x, y, this.surface(x, y) + 0.03)));
+        const spot = V(x, y, this.surface(x, y) + 0.03);
+        ({ draw, pose } = this.inkPoint(obj, mat, spot));
+        at = () => spot;
         break;
       }
       case "vector": {
@@ -613,6 +621,7 @@ export class MathScene {
         if (m < this.fmax * 1e-3) {
           // No arrow to draw where the field vanishes: mark the spot instead.
           ({ draw, pose } = this.inkPoint(obj, mat, base));
+          at = () => base;
           break;
         }
         // Same cube-root scale as the field's arrows, but longer, so it stands out among them.
@@ -622,13 +631,13 @@ export class MathScene {
         dot.rotation.x = -Math.PI / 2;
         dot.position.copy(base);
         obj.add(dot);
-        ({ draw, pose } = this.inkStroke(obj, mat, [base, tip]));
+        ({ draw, pose, at } = this.inkStroke(obj, mat, [base, tip]));
         break;
       }
       case "arrow": {
         // Arrows are sketched on the plane, where x and y live, even under the bowl.
         const pts = [V(...mark.from, 0.03), V(...mark.to, 0.03)];
-        ({ draw, pose } = this.inkStroke(obj, mat, pts));
+        ({ draw, pose, at } = this.inkStroke(obj, mat, pts));
         break;
       }
       case "trace": {
@@ -638,7 +647,7 @@ export class MathScene {
           const t = a + ((b - a) * i) / n;
           return V(R * Math.cos(t), R * Math.sin(t), 0.03);
         });
-        ({ draw, pose } = this.inkStroke(obj, mat, pts));
+        ({ draw, pose, at } = this.inkStroke(obj, mat, pts));
         break;
       }
       case "label": {
@@ -653,11 +662,12 @@ export class MathScene {
         obj.add(o);
         draw = 0.3;
         pose = () => 1;
+        at = () => o.position;
         break;
       }
       case "wheel": {
         const [x, y] = mark.at;
-        ({ draw, pose } = this.inkWheel(obj, mat, x, y));
+        ({ draw, pose, at } = this.inkWheel(obj, mat, x, y));
         break;
       }
     }
@@ -667,7 +677,7 @@ export class MathScene {
     this.groups.ink.add(obj);
     const start = Math.max(this.clock, this.inkFree);
     this.inkFree = start + draw;
-    this.inks.push({ mark, obj, mats, label, start, draw, pose });
+    this.inks.push({ mark, obj, mats, label, start, draw, pose, at });
   }
 
   /** A ring that lands on the spot, then sends out a few slow ripples: "here". */
@@ -749,6 +759,7 @@ export class MathScene {
     const draw = Math.min(2.2, 0.35 + length * 0.28);
     return {
       draw: draw + 0.15,
+      at: () => (tip.visible ? tip.position : end),
       pose: (t: number) => {
         const p = easeInOut(clamp01(t / draw));
         const drawn = Math.floor(p * segs) * radial * 6;
@@ -783,6 +794,7 @@ export class MathScene {
     const drop = 0.5;
     return {
       draw: drop,
+      at: () => wheel.position,
       pose: (t: number, dt: number) => {
         const k = clamp01(t / drop);
         // A small drop with a settle, like setting it down.
@@ -791,6 +803,16 @@ export class MathScene {
         return Math.min(1, k * 2);
       },
     };
+  }
+
+  /** On the page (client pixels): the tutor's newest mark while it draws and for a moment after, or null. */
+  focus(): { x: number; y: number } | null {
+    const ink = this.inks.findLast((i) => i.fadeFrom === undefined && this.clock >= i.start);
+    if (!ink || this.clock > ink.start + ink.draw + LOOK_SECONDS) return null;
+    const p = ink.obj.localToWorld(ink.at().clone()).project(this.camera);
+    if (p.z > 1) return null; // behind the camera
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return { x: r.left + ((p.x + 1) / 2) * r.width, y: r.top + ((1 - p.y) / 2) * r.height };
   }
 
   /** The opacity the ink being posed right now has, for parts that set their own. */
