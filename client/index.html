@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Math Viz Sims</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="/src/styles.css">
+</head>
+<body>
+  <div class="app">
+    <aside class="chat">
+      <header class="chat-head">
+        <div class="title">
+          <span class="topic">Green's theorem</span>
+          <b id="title"></b>
+        </div>
+        <div class="progress" aria-label="Progress">
+          <div class="segs" id="steps"></div>
+          <span class="count" id="stepCount"></span>
+        </div>
+      </header>
+
+      <div class="thread" id="thread" role="log" aria-live="polite"></div>
+
+      <footer class="composer" id="composer">
+        <div class="chips" id="chips"></div>
+        <form class="compose" id="compose">
+          <input id="reply" autocomplete="off" spellcheck="false" aria-label="Your answer">
+          <button type="button" class="icon-btn" id="hint" aria-label="Get a hint" data-tip="Hint"></button>
+          <button type="submit" class="send" id="send" aria-label="Check answer"></button>
+        </form>
+        <div class="next-row" id="nextRow" hidden>
+          <button type="button" class="btn btn-primary" id="next"></button>
+        </div>
+      </footer>
+    </aside>
+
+    <main class="canvas" id="stage">
+      <div class="readouts float" id="readouts"></div>
+      <div class="toolbar float" id="tools" role="toolbar" aria-label="Scene tools"></div>
+    </main>
+  </div>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
