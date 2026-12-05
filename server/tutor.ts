@@ -1,5 +1,6 @@
 import { LAYERS, type Lesson, type SceneAction, TARGETS, VIEWS } from "../shared/lesson.ts";
 import { lessons } from "../shared/lessons/index.ts";
+import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
 
 /** A cheap, fast model; answer checking never depends on it. */
 export const MODEL = "deepseek/deepseek-v4.1-flash-1017";
@@ -8,7 +9,14 @@ const MAX_HISTORY = 40;
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
 
-/** What the client sends for one tutor turn. The last history line is the learner's. */
+/** Why the tutor speaks up without being asked. */
+export const NUDGES = ["idle", "fidgeting"] as const;
+export type Nudge = (typeof NUDGES)[number];
+
+/**
+ * What the client sends for one tutor turn: a reply to the learner's last
+ * line, or, with a nudge, the tutor speaking up unprompted.
+ */
 export type TutorRequest = {
   lessonId: string;
   step: number;
@@ -18,12 +26,16 @@ export type TutorRequest = {
   history: ChatLine[];
   /** Set when the learner's last line was an answer to the step that the lesson marked wrong. */
   wrongAnswer?: boolean;
+  /** Wrong answers so far on this step. */
+  tries?: number;
+  nudge?: Nudge;
 };
 
 /** One line of the streamed reply (newline-delimited JSON). */
 export type TutorEvent =
   | { type: "text"; text: string }
   | { type: "action"; action: SceneAction }
+  | { type: "task"; task: SceneTask }
   | { type: "error"; message: string }
   | { type: "done" };
 
@@ -69,6 +81,8 @@ async function runTurn(lesson: Lesson, req: TutorRequest, apiKey: string, doFetc
     { role: "system", content: systemPrompt(lesson, req) },
     ...req.history.slice(-MAX_HISTORY).map((l): ApiMessage => ({ role: l.role === "learner" ? "user" : "assistant", content: l.text })),
   ];
+  if (req.nudge) messages.push({ role: "user", content: NUDGE_NOTE[req.nudge] });
+  let taskSet = false;
   let wrote = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const { text, toolCalls } = await complete(messages, apiKey, doFetch, (t) => send({ type: "text", text: t }));
@@ -76,12 +90,24 @@ async function runTurn(lesson: Lesson, req: TutorRequest, apiKey: string, doFetc
     if (!toolCalls.length) return;
     messages.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
     for (const call of toolCalls) {
+      const reply = (content: string) => messages.push({ role: "tool", tool_call_id: call.id, content });
+      if (call.function.name === "ask_in_scene") {
+        const task = taskSet ? "only one task at a time" : toTask(lesson, call.function.arguments);
+        if (typeof task === "string") {
+          reply(`Not set: ${task}`);
+        } else {
+          taskSet = true;
+          send({ type: "task", task });
+          reply("The task is on screen. Leave it to the learner; the lesson will tell you when they have done it.");
+        }
+        continue;
+      }
       const result = toAction(lesson, call.function.name, call.function.arguments);
       if (typeof result === "string") {
-        messages.push({ role: "tool", tool_call_id: call.id, content: `Not done: ${result}` });
+        reply(`Not done: ${result}`);
       } else {
         send({ type: "action", action: result });
-        messages.push({ role: "tool", tool_call_id: call.id, content: "Done; the learner sees it now." });
+        reply("Done; the learner sees it now.");
       }
     }
     // A reply already written stands on its own; only ask again when the model has said nothing yet.
@@ -99,6 +125,8 @@ async function complete(messages: ApiMessage[], apiKey: string, doFetch: typeof 
       stream: true,
       // Thinking first costs seconds of silence; the lesson, not the model, decides what is right.
       reasoning: { enabled: false },
+      // Providers for the same model differ a lot in time to first token; a reply that starts late feels broken.
+      provider: { sort: "latency" },
       max_tokens: 400,
       temperature: 0.5,
       messages,
@@ -157,10 +185,46 @@ const TOOLS = [
   tool("camera", "Turn the camera to a preset view.", { view: { type: "string", enum: [...VIEWS] } }),
   tool("set_radius", "Change the radius of the circle C.", { value: { type: "number" } }),
   tool("show_layer", "Show or hide a layer of the scene.", { layer: { type: "string", enum: [...LAYERS] }, on: { type: "boolean" } }),
+  tool(
+    "ask_in_scene",
+    "Give the learner one small hands-on task, shown as a card over the scene; the tool it needs appears for them. " +
+      "wheel: drop a paddle wheel whose distance from the centre is between min and max. " +
+      "radius: drag the radius of C to between min and max. rings: set the number of rings to between min and max. " +
+      "walk: walk once round C (no bounds). Leave out a bound to leave that side open. " +
+      "A task is one action, done the first time it happens, so use the bounds to say where (a wheel at the centre: max 0.15; near the rim of the unit circle: min 0.85, max 1). " +
+      "For a second action, set another task after the learner has done the first.",
+    {
+      prompt: { type: "string", description: "The task as the learner reads it, at most 80 characters, e.g. \"Drop a wheel right at the centre\"." },
+      kind: { type: "string", enum: [...TASK_KINDS] },
+      min: { type: "number" },
+      max: { type: "number" },
+    },
+    ["prompt", "kind"],
+  ),
 ];
 
-function tool(name: string, description: string, properties: Record<string, object>) {
-  return { type: "function", function: { name, description, parameters: { type: "object", properties, required: Object.keys(properties) } } };
+function tool(name: string, description: string, properties: Record<string, object>, required = Object.keys(properties)) {
+  return { type: "function", function: { name, description, parameters: { type: "object", properties, required } } };
+}
+
+/** Checks an ask_in_scene call against the lesson. Returns the task, or why it was refused. */
+export function toTask(lesson: Lesson, rawArgs: string): SceneTask | string {
+  let a: Record<string, unknown>;
+  try {
+    a = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
+  } catch {
+    return "arguments were not valid JSON";
+  }
+  const prompt = typeof a.prompt === "string" ? a.prompt.trim() : "";
+  if (!prompt || prompt.length > 100) return "prompt must be a short text, at most 80 characters";
+  if (typeof a.kind !== "string" || !(TASK_KINDS as readonly string[]).includes(a.kind)) return `kind must be one of ${TASK_KINDS.join(", ")}`;
+  const kind = a.kind as SceneTask["kind"];
+  if (kind === "walk") return { prompt, kind, min: 0, max: 0 };
+  const [lo, hi] = taskRange(lesson, kind);
+  const min = a.min ?? lo, max = a.max ?? hi;
+  if (typeof min !== "number" || typeof max !== "number" || !Number.isFinite(min) || !Number.isFinite(max)) return "min and max must be numbers";
+  if (min < lo || max > hi || min > max) return `bounds must satisfy ${lo} <= min <= max <= ${Number(hi.toFixed(2))}`;
+  return { prompt, kind, min, max };
 }
 
 /** Checks a tool call against the lesson. Returns the scene action, or why it was refused. */
@@ -220,6 +284,11 @@ function mistakes(lesson: Lesson, i: number): string[] {
   return [];
 }
 
+const NUDGE_NOTE: Record<Nudge, string> = {
+  idle: "(No message: the learner has been quiet for a while.)",
+  fidgeting: "(No message: the learner keeps moving the slider without settling on anything.)",
+};
+
 export function systemPrompt(lesson: Lesson, req: TutorRequest): string {
   const step = lesson.steps[req.step]!;
   const solvedNow = req.solved.includes(step.id);
@@ -231,9 +300,11 @@ How to teach:
 - Never give the answer to the current step, or anything that gives it away, even if asked directly. Offer a smaller question instead.
 - One to three short sentences. Warm, calm, plain words. Your replies are also read aloud.
 - Write maths as inline TeX between single dollar signs, like $3x^2$. No markdown: no asterisks, lists, headings or bold.
+- Prefer doing to telling. When the learner could see something for themselves, set one small hands-on task with ask_in_scene and say what to notice. The lesson tells you when they have done it, in a line starting "(In the scene)".
 - Use the scene when it helps: highlight, annotate, change the view, the radius or a layer with the tools, and say in words what to look at.
 - You never decide whether an answer is right; the lesson checks answers typed in the chat. If the learner seems to have the answer, invite them to type it.
 - Stay on this lesson; steer back gently from anything else.
+- Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then say one short sentence offering one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
 
 Lesson: ${lesson.title}
 Problem: ${lesson.problem}
@@ -253,9 +324,14 @@ Hints the lesson offers, gentle to strong:
 ${list(step.hints)}
 The insight to land once they get it: ${step.insight}
 Steps solved so far: ${req.solved.length ? req.solved.join(", ") : "none"}
-${req.wrongAnswer ? "\nThe learner's last message was an answer to this step, and the lesson marked it wrong. Help them find the slip without giving the answer.\n" : ""}
+${req.wrongAnswer ? "\nThe learner's last message was an answer to this step, and the lesson marked it wrong. Help them find the slip without giving the answer.\n" : ""}${stuck(req.tries ?? 0)}
 The scene right now:
 ${req.scene}`;
+}
+
+function stuck(tries: number) {
+  if (tries < 3) return "";
+  return `\nThey have given ${tries} wrong answers on this step, so they are stuck: change tack. Break it into a smaller question, or set a task in the scene that shows the idea.\n`;
 }
 
 // ---------- request checking ----------
@@ -275,6 +351,10 @@ function parseRequest(body: unknown): TutorRequest | string {
     if (!line || (line.role !== "learner" && line.role !== "tutor") || typeof line.text !== "string" || line.text.length > 4000) return "bad history line";
     history.push({ role: line.role, text: line.text });
   }
-  if (history.at(-1)!.role !== "learner") return "the last history line must be the learner's";
-  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, wrongAnswer: b.wrongAnswer === true };
+  if (b.nudge !== undefined && !(NUDGES as readonly unknown[]).includes(b.nudge)) return `nudge must be one of ${NUDGES.join(", ")}`;
+  const nudge = b.nudge as Nudge | undefined;
+  // Without a nudge the tutor is replying, so there must be something to reply to.
+  if (!nudge && history.at(-1)!.role !== "learner") return "the last history line must be the learner's";
+  const tries = typeof b.tries === "number" && Number.isInteger(b.tries) && b.tries >= 0 ? b.tries : 0;
+  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, wrongAnswer: b.wrongAnswer === true, tries, nudge };
 }

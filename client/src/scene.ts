@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { circulationAlongCircle, curl, curlVolumeOverDisk } from "../../shared/fieldmath.ts";
-import type { Layer, Lesson, SceneAction, SceneState, Target, View } from "../../shared/lesson.ts";
+import type { Layer, Lesson, SceneAction, SceneChange, SceneState, Target, View } from "../../shared/lesson.ts";
 
 /** Maths coordinates (x, y, height z) to three.js (x right, y up, -z away). */
 const V = (x: number, y: number, z = 0) => new THREE.Vector3(x, z, -y);
@@ -21,13 +21,6 @@ const C = {
   ringA: 0xfa7046,
   ringB: 0xffb39c,
 };
-
-export type SceneChange =
-  | { kind: "probe"; x: number; y: number; curl: number }
-  | { kind: "radius"; value: number }
-  | { kind: "rings"; value: number }
-  | { kind: "walk_start" }
-  | { kind: "walk_done"; circulation: number };
 
 const VIEWS: Record<View, { az: number; el: number; dist: number }> = {
   default: { az: -0.6, el: 0.62, dist: 10.5 },

@@ -1,4 +1,5 @@
 import type { SceneAction } from "../../shared/lesson.ts";
+import type { SceneTask } from "../../shared/tasks.ts";
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
 
@@ -9,15 +10,19 @@ export type TutorTurn = {
   scene: string;
   history: ChatLine[];
   wrongAnswer?: boolean;
+  /** Wrong answers so far on this step. */
+  tries?: number;
+  /** Set when the tutor speaks up unprompted instead of replying. */
+  nudge?: "idle" | "fidgeting";
 };
 
 /**
  * Asks the tutor for one reply. Text arrives in pieces as it is written;
- * scene actions arrive whenever the tutor uses the scene.
+ * scene actions and tasks arrive whenever the tutor uses the scene.
  */
 export async function askTutor(
   turn: TutorTurn,
-  on: { text: (t: string) => void; action: (a: SceneAction) => void },
+  on: { text: (t: string) => void; action: (a: SceneAction) => void; task: (t: SceneTask) => void },
   signal?: AbortSignal,
 ): Promise<{ ok: boolean }> {
   let res: Response;
@@ -39,9 +44,10 @@ export async function askTutor(
       const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
       if (!line.trim()) continue;
-      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction };
+      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction; task?: SceneTask };
       if (e.type === "text" && e.text) on.text(e.text);
       else if (e.type === "action" && e.action) on.action(e.action);
+      else if (e.type === "task" && e.task) on.task(e.task);
       else if (e.type === "error") ok = false;
     }
   }

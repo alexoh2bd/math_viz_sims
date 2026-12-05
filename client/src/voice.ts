@@ -25,6 +25,11 @@ export class Voice {
     document.addEventListener("keydown", resume, true);
   }
 
+  /** Speaking, or with lines still to say. */
+  get busy() {
+    return Boolean(this.current) || this.queue.length > 0 || this.waitingForGesture;
+  }
+
   onChange(fn: () => void) {
     this.listeners.push(fn);
   }

@@ -42,6 +42,14 @@ export type SceneState = {
   walk: { progress: number; laps: number };
 };
 
+/** Something the learner (or the lesson) just did to the scene. */
+export type SceneChange =
+  | { kind: "probe"; x: number; y: number; curl: number }
+  | { kind: "radius"; value: number }
+  | { kind: "rings"; value: number }
+  | { kind: "walk_start" }
+  | { kind: "walk_done"; circulation: number };
+
 export type CheckResult = {
   ok: boolean;
   feedback?: string;
@@ -79,6 +87,8 @@ export type Step = {
   title: string;
   /** Shown to the learner. Inline TeX between $...$. */
   prompt: string;
+  /** What the tutor says aloud on entering the step: one short line; the prompt is there to read. */
+  intro: string;
   /** What the learner should understand after this step (for the tutor). */
   goal: string;
   /** Ordered from gentle to strong. Never contains the answer outright. */
@@ -97,6 +107,8 @@ export type Lesson = {
   title: string;
   /** The problem statement. Inline TeX between $...$. */
   problem: string;
+  /** What the tutor says aloud before the problem: one short line. */
+  intro: string;
   field: Field;
   region: { radius: number; radiusRange: [number, number] };
   /** Curl is drawn as height × this. */

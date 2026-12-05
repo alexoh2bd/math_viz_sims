@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { SentenceSplitter } from "../shared/sentences.ts";
 import { cubicSwirl } from "../shared/lessons/cubic-swirl.ts";
-import { createTutor, systemPrompt, toAction, type TutorEvent, type TutorRequest } from "./tutor.ts";
+import { createTutor, systemPrompt, toAction, toTask, type TutorEvent, type TutorRequest } from "./tutor.ts";
 
 /** An OpenRouter stand-in: each call returns the next scripted stream of deltas, and records what it was sent. */
 function fakeOpenRouter(rounds: object[][]) {
@@ -66,6 +66,28 @@ describe("tutor", () => {
     expect(sent[0]!.messages.at(-2)).toEqual({ role: "assistant", content: "Type the curl." });
   });
 
+  test("a hands-on task reaches the learner, one at a time", async () => {
+    const ask = (id: string, args: object) => ({ index: Number(id.slice(1)), id, function: { name: "ask_in_scene", arguments: JSON.stringify(args) } });
+    const { fetchFn, sent } = fakeOpenRouter([
+      [
+        { content: "Try one right in the middle." },
+        { tool_calls: [ask("c0", { prompt: "Drop a wheel at the centre", kind: "wheel", max: 0.2 })] },
+        { tool_calls: [ask("c1", { prompt: "Now walk round", kind: "walk" })] },
+      ],
+    ]);
+    const es = await events(await createTutor({ apiKey: "k", fetch: fetchFn })(turn()));
+    expect(es.filter((e) => e.type === "task")).toEqual([{ type: "task", task: { prompt: "Drop a wheel at the centre", kind: "wheel", min: 0, max: 0.2 } }]);
+    expect(sent).toHaveLength(1);
+  });
+
+  test("speaking up unprompted: the model is told why, even after its own last line", async () => {
+    const { fetchFn, sent } = fakeOpenRouter([[{ content: "Which wheel looks fastest so far?" }]]);
+    const quiet = turn({ history: [{ role: "tutor", text: "Drop a few wheels." }], nudge: "idle" });
+    const es = await events(await createTutor({ apiKey: "k", fetch: fetchFn })(quiet));
+    expect(replyText(es)).toBe("Which wheel looks fastest so far?");
+    expect(sent[0]!.messages.at(-1)).toEqual({ role: "user", content: "(No message: the learner has been quiet for a while.)" });
+  });
+
   test("a failing provider ends the stream with an error, not a hang", async () => {
     const tutor = createTutor({ apiKey: "k", fetch: async () => new Response("rate limited", { status: 429 }) });
     const es = await events(await tutor(turn()));
@@ -78,6 +100,7 @@ describe("tutor", () => {
     expect((await tutor(turn({ step: 9 }))).status).toBe(400);
     expect((await tutor(turn({ history: [{ role: "learner", text: "hi" }, { role: "tutor", text: "hello" }] }))).status).toBe(400);
     expect((await tutor(null)).status).toBe(400);
+    expect((await tutor(turn({ nudge: "bored" as never }))).status).toBe(400);
     expect((await createTutor({ apiKey: undefined })(turn())).status).toBe(503);
   });
 });
@@ -95,6 +118,29 @@ describe("the tutor's instructions", () => {
   test("say when the last message was a wrong answer", () => {
     expect(systemPrompt(cubicSwirl, turn({ wrongAnswer: true }))).toContain("marked it wrong");
     expect(systemPrompt(cubicSwirl, turn())).not.toContain("marked it wrong");
+  });
+});
+
+describe("stuck learners", () => {
+  test("after three wrong answers the tutor is told to change tack", () => {
+    expect(systemPrompt(cubicSwirl, turn({ tries: 2 }))).not.toContain("stuck");
+    expect(systemPrompt(cubicSwirl, turn({ tries: 3 }))).toContain("3 wrong answers on this step, so they are stuck");
+  });
+});
+
+describe("scene tasks from the tutor", () => {
+  test("fill in open bounds from the lesson", () => {
+    expect(toTask(cubicSwirl, '{"prompt":"Make the circle as big as it goes","kind":"radius","min":1.9}')).toEqual({
+      prompt: "Make the circle as big as it goes", kind: "radius", min: 1.9, max: 2,
+    });
+    expect(toTask(cubicSwirl, '{"prompt":"Walk round C","kind":"walk","min":5}')).toEqual({ prompt: "Walk round C", kind: "walk", min: 0, max: 0 });
+  });
+
+  test("refuse tasks the scene can't do", () => {
+    expect(toTask(cubicSwirl, '{"prompt":"Grow it","kind":"radius","min":3}')).toMatch(/bounds/);
+    expect(toTask(cubicSwirl, '{"prompt":"x","kind":"rings","min":10,"max":4}')).toMatch(/bounds/);
+    expect(toTask(cubicSwirl, '{"prompt":"Fly","kind":"teleport"}')).toMatch(/kind must be/);
+    expect(toTask(cubicSwirl, '{"kind":"walk"}')).toMatch(/prompt/);
   });
 });
 

@@ -1,9 +1,10 @@
-import { ArrowRight, ArrowUp, Box, Check, createElement, Disc3, Eraser, Fan, Footprints, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
+import { ArrowRight, ArrowUp, Box, Check, createElement, Disc3, Eraser, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
 import { checkAnswer } from "../../shared/answer.ts";
-import type { Readout, SceneAction, Step, View } from "../../shared/lesson.ts";
+import type { Layer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
 import { cubicSwirl } from "../../shared/lessons/cubic-swirl.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
+import { checkTask, type SceneTask, TASK_TOOL, type TaskKind } from "../../shared/tasks.ts";
 import { startSession } from "./log.ts";
 import { Mic, type MicState } from "./mic.ts";
 import { MathScene } from "./scene.ts";
@@ -30,6 +31,8 @@ let current = 0;
 const solved = new Set<string>();
 const hintsShown = new Map<string, number>();
 const readouts = new Set<Readout>();
+/** Wrong answers on the current step. */
+let tries = 0;
 
 $("title").textContent = lesson.title;
 $("send").append(icon(ArrowUp));
@@ -73,8 +76,13 @@ function tutorMessage(tone?: Tone) {
   return { body, speaker: tutorAvatar };
 }
 
-/** A written tutor line from the lesson itself (prompts, hints, feedback, insights). */
-function tutorSays(text: string | string[], tone?: Tone) {
+/**
+ * A written tutor line from the lesson itself (prompts, hints, feedback,
+ * insights). `spoken` replaces what the voice says, for text that is better
+ * read than heard.
+ */
+function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string } = {}) {
+  const { tone } = opts;
   const lines = Array.isArray(text) ? text : [text];
   const { body, speaker } = tutorMessage(tone);
   for (const t of lines) {
@@ -82,9 +90,9 @@ function tutorSays(text: string | string[], tone?: Tone) {
     setTex(p, t);
     body.append(p);
   }
-  const said = [tone ? SPOKEN_TAG[tone] : "", ...lines].filter(Boolean).join(" ");
-  history.push({ role: "tutor", text: said });
-  voice.say(said, speaker);
+  const tag = tone ? SPOKEN_TAG[tone] : "";
+  history.push({ role: "tutor", text: [tag, ...lines].filter(Boolean).join(" ") });
+  voice.say([tag, opts.spoken ?? lines.join(" ")].filter(Boolean).join(" "), speaker);
 }
 
 function learnerSays(text: string, mono: boolean, spoken = false) {
@@ -92,6 +100,16 @@ function learnerSays(text: string, mono: boolean, spoken = false) {
   stopTutor();
   thread.append(el("div", `msg learner${mono ? " mono" : ""}${spoken ? " spoken" : ""}`, text));
   history.push({ role: "learner", text });
+  lastSpeaker = "learner";
+  scrollDown();
+}
+
+/** Something the learner did in the scene, shown in the chat and told to the tutor. */
+function learnerDid(text: string, forTutor: string) {
+  voice.stop();
+  stopTutor();
+  thread.append(el("div", "msg learner action", icon(Hand), text));
+  history.push({ role: "learner", text: `(In the scene) ${forTutor}` });
   lastSpeaker = "learner";
   scrollDown();
 }
@@ -105,11 +123,15 @@ function stopTutor() {
   tutorTurn = null;
 }
 
-/** Lets the tutor model reply to the learner's last line, streaming into the thread and the voice. */
-async function askTheTutor(opts: { wrongAnswer?: boolean; fallback?: string } = {}) {
+/**
+ * Lets the tutor model reply to the learner's last line, or speak up
+ * unprompted with a nudge, streaming into the thread and the voice.
+ */
+async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidgeting"; fallback?: string } = {}) {
   stopTutor();
   const turn = new AbortController();
   tutorTurn = turn;
+  const before = { lastSpeaker, tutorAvatar };
   const { body, speaker } = tutorMessage();
   const p = el("p", "typing");
   body.append(p);
@@ -117,7 +139,7 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; fallback?: string } = 
   const sentences = new SentenceSplitter((s) => voice.say(s, speaker));
   const actions: SceneAction[] = [];
   const { ok } = await askTutor(
-    { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, wrongAnswer: opts.wrongAnswer },
+    { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, wrongAnswer: opts.wrongAnswer, tries, nudge: opts.nudge },
     {
       text: (t) => {
         if (turn.signal.aborted) return;
@@ -132,26 +154,31 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; fallback?: string } = 
         actions.push(a);
         run([a]);
       },
+      task: (t) => {
+        if (turn.signal.aborted) return;
+        setTask(t);
+      },
     },
     turn.signal,
   );
   if (tutorTurn === turn) tutorTurn = null;
   if (!text.trim()) {
     // Nothing came back (no connection, no key, or interrupted before a word): fall back to the lesson's own words.
-    text = turn.signal.aborted ? "" : (opts.fallback ?? "I couldn't answer just now. Try a hint, or ask me again.");
+    // Speaking up unprompted has nothing to fall back to: better silence than a canned line.
+    text = turn.signal.aborted || opts.nudge ? "" : (opts.fallback ?? "I couldn't answer just now. Try a hint, or ask me again.");
     p.classList.remove("typing");
     if (text) {
       setTex(p, text);
       voice.say(text, speaker);
     } else {
       p.closest(".msg")?.remove();
-      lastSpeaker = "learner";
+      ({ lastSpeaker, tutorAvatar } = before);
     }
   } else if (!turn.signal.aborted) {
     sentences.flush();
   }
   if (text) history.push({ role: "tutor", text });
-  log("tutor", { step: lesson.steps[current]!.id, reply: text, actions, ok });
+  log("tutor", { step: lesson.steps[current]!.id, reply: text, actions, nudge: opts.nudge ?? null, ok });
 }
 
 function stepDivider(i: number, step: Step) {
@@ -174,14 +201,22 @@ function renderProgress() {
   $("stepCount").textContent = `${Math.min(current + 1, lesson.steps.length)} / ${lesson.steps.length}`;
 }
 
+/** True while the lesson or the tutor is changing the scene, so their changes don't count as the learner's. */
+let lessonDriving = false;
+
 function run(actions: SceneAction[] | undefined) {
-  for (const a of actions ?? []) {
-    if (a.type === "readout") {
-      if (a.on) readouts.add(a.name);
-      else readouts.delete(a.name);
-    } else {
-      scene.apply(a);
+  lessonDriving = true;
+  try {
+    for (const a of actions ?? []) {
+      if (a.type === "readout") {
+        if (a.on) readouts.add(a.name);
+        else readouts.delete(a.name);
+      } else {
+        scene.apply(a);
+      }
     }
+  } finally {
+    lessonDriving = false;
   }
 }
 
@@ -189,6 +224,10 @@ function enterStep(i: number) {
   current = i;
   const step = lesson.steps[i]!;
   readouts.clear();
+  tries = 0;
+  nudged.clear();
+  setTask(null);
+  taskTools.clear();
   scene.clearMarks();
   scene.setLayers(step.layers);
   setProbes(step.tools.includes("probe"));
@@ -196,8 +235,8 @@ function enterStep(i: number) {
 
   stopTutor();
   stepDivider(i, step);
-  history.push({ role: "tutor", text: `Step ${i + 1}: ${step.title}.` });
-  tutorSays(step.prompt);
+  history.push({ role: "tutor", text: `Step ${i + 1}: ${step.title}` });
+  tutorSays(step.prompt, { spoken: step.intro });
   renderComposer(step);
   renderTools(step);
   renderProgress();
@@ -287,10 +326,14 @@ function submit(step: Step, input: string) {
   return r;
 }
 
-/** A wrong answer: the lesson's own feedback for a known mistake, otherwise the tutor helps find the slip. */
+/** After this many wrong answers on a step, the tutor takes over from the lesson's set feedback and changes tack. */
+const STUCK_AFTER = 3;
+
+/** A wrong answer: the lesson's own feedback for a known mistake, otherwise (or once stuck) the tutor helps find the slip. */
 function wrong(feedback: string | undefined) {
-  if (feedback) tutorSays(feedback, "wrong");
-  else void askTheTutor({ wrongAnswer: true, fallback: "Not quite. Try again, or ask for a hint." });
+  tries += 1;
+  if (feedback && tries < STUCK_AFTER) tutorSays(feedback, { tone: "wrong" });
+  else void askTheTutor({ wrongAnswer: true, fallback: feedback ?? "Not quite. Try again, or ask for a hint." });
   delete compose.dataset.shake;
   void compose.offsetWidth; // restart the animation
   compose.dataset.shake = "";
@@ -302,7 +345,8 @@ function markSolved(step: Step) {
   const last = current === lesson.steps.length - 1;
   const lines = [step.insight];
   if (last) lines.push("That's the whole problem: $\\oint_C -y^3\\,dx + x^3\\,dy = \\tfrac{3\\pi}{2}$.");
-  tutorSays(lines, "right");
+  setTask(null);
+  tutorSays(lines, { tone: "right" });
   run(step.onSolved);
   log("step_solved", { step: step.id, hints: hintsShown.get(step.id) ?? 0 });
   renderComposer(step);
@@ -323,7 +367,7 @@ hintBtn.addEventListener("click", () => {
   log("hint", { step: step.id, n: n + 1 });
   voice.stop();
   stopTutor();
-  tutorSays(hint, "hint");
+  tutorSays(hint, { tone: "hint" });
   updateHintButton(step);
 });
 
@@ -378,7 +422,8 @@ function renderTools(step: Step) {
     box.append(b);
   }
   const extras: HTMLElement[] = [];
-  if (step.tools.includes("probe")) {
+  const tools = new Set<Tool>([...step.tools, ...taskTools]);
+  if (tools.has("probe")) {
     const wheels = toolButton("Paddle wheels", Fan, { pressed: true });
     wheels.dataset.tip = "Click the plane to drop one";
     wheels.addEventListener("click", () => {
@@ -390,14 +435,14 @@ function renderTools(step: Step) {
     clear.addEventListener("click", () => scene.clearProbes());
     extras.push(wheels, clear);
   }
-  if (step.tools.includes("rings")) {
+  if (tools.has("rings")) {
     extras.push(slider("Rings", Disc3, 2, 24, 1, scene.state.rings, (v) => scene.setRings(v), String));
   }
-  if (step.tools.includes("radius")) {
+  if (tools.has("radius")) {
     const [lo, hi] = lesson.region.radiusRange;
     extras.push(slider("Radius", Ruler, lo, hi, 0.05, scene.state.radius, (v) => scene.setRadius(v), (v) => v.toFixed(2)));
   }
-  if (step.tools.includes("walk")) {
+  if (tools.has("walk")) {
     const walk = toolButton(scene.state.walk.laps ? "Walk again" : "Walk round C", Footprints, { cls: "go" });
     walk.addEventListener("click", () => scene.startWalk());
     extras.push(walk);
@@ -414,6 +459,7 @@ function slider(label: string, ic: IconNode, min: number, max: number, step: num
     set(Number(input.value));
     out.textContent = fmt(Number(input.value));
   });
+  input.addEventListener("change", fidget);
   return el("label", "slider", icon(ic), label, input, out);
 }
 
@@ -425,14 +471,86 @@ scene.onChange((c) => {
     const r = checkAnswer(step.answer, "", scene.state);
     if (r.ok) markSolved(step);
   }
+  if (!lessonDriving) watchTask(c);
 });
+
+// ---------- hands-on tasks from the tutor ----------
+
+/** What each task needs drawn. */
+const TASK_LAYERS: Record<TaskKind, Layer[]> = { wheel: ["wheels"], radius: [], rings: ["solid", "rings"], walk: ["walker"] };
+
+let task: SceneTask | null = null;
+/** Tools a task brought out in this step; they stay until the step changes. */
+const taskTools = new Set<Tool>();
+const taskCard = $("task");
+const taskText = el("span", "text");
+taskCard.append(el("span", "ic ic-task", icon(Hand)), el("span", "ic ic-done", icon(Check)), taskText);
+let taskTimer = 0;
+let settleTimer = 0;
+
+function setTask(t: SceneTask | null) {
+  task = t;
+  clearTimeout(taskTimer);
+  clearTimeout(settleTimer);
+  if (!t) {
+    if (!taskCard.hidden) leaveTaskCard();
+    return;
+  }
+  const tool = TASK_TOOL[t.kind];
+  taskTools.add(tool);
+  run(TASK_LAYERS[t.kind].map((layer) => ({ type: "showLayer", layer, on: true })));
+  if (tool === "probe") setProbes(true);
+  renderTools(lesson.steps[current]!);
+
+  taskText.textContent = t.prompt;
+  delete taskCard.dataset.done;
+  delete taskCard.dataset.leaving;
+  taskCard.hidden = false;
+  // Restart the entrance even when one task replaces another.
+  taskCard.style.animation = "none";
+  void taskCard.offsetWidth;
+  taskCard.style.animation = "";
+  log("task", { step: lesson.steps[current]!.id, task: t });
+}
+
+function leaveTaskCard() {
+  taskCard.dataset.leaving = "";
+  taskTimer = window.setTimeout(() => {
+    taskCard.hidden = true;
+    delete taskCard.dataset.leaving;
+  }, 260);
+}
+
+function watchTask(c: SceneChange) {
+  if (!task) return;
+  // A slider counts where the learner lets it rest, not every value it passes on the way.
+  if (c.kind === "radius" || c.kind === "rings") {
+    clearTimeout(settleTimer);
+    settleTimer = window.setTimeout(() => finishTask(c), 450);
+  } else {
+    finishTask(c);
+  }
+}
+
+function finishTask(c: SceneChange) {
+  const t = task;
+  const did = t && checkTask(t, c);
+  if (!t || !did) return;
+  task = null;
+  taskCard.dataset.done = "";
+  taskTimer = window.setTimeout(leaveTaskCard, 1200);
+  log("task_done", { step: lesson.steps[current]!.id, task: t, did });
+  learnerDid(did, `Done: "${t.prompt}". ${did}.`);
+  void askTheTutor();
+}
 
 // ---------- readouts ----------
 
 /** The scene for the tutor: what is drawn, plus only the numbers the learner can see. */
 function describeScene() {
   const seen = [...readoutBox.querySelectorAll(".readout")].map((r) => `${r.firstChild?.textContent}: ${r.querySelector("b")?.textContent}`);
-  return `${scene.describe()}\nreadouts on screen: ${seen.length ? seen.join("; ") : "none"}`;
+  const waiting = task ? `\ntask waiting for the learner: "${task.prompt}" (${task.kind})` : "";
+  return `${scene.describe()}\nreadouts on screen: ${seen.length ? seen.join("; ") : "none"}${waiting}`;
 }
 
 const readoutBox = $("readouts");
@@ -524,7 +642,50 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && mic.state === "listening") mic.cancel();
 });
 
+// ---------- speaking up unprompted ----------
+
+/** Quiet this long on an unsolved step, and the tutor speaks up. */
+const IDLE_MS = 30_000;
+/** This many slider drags within FIDGET_MS without solving, and the tutor speaks up. */
+const FIDGETS = 5;
+const FIDGET_MS = 30_000;
+
+/** Ways the tutor has already spoken up in this step: each at most once. */
+const nudged = new Set<"idle" | "fidgeting">();
+let lastActive = Date.now();
+let drags: number[] = [];
+
+function busy() {
+  return voice.busy || tutorTurn !== null || mic.state !== "idle";
+}
+
+/** Returns whether the tutor spoke up; not while it is already talking, and each way at most once a step. */
+function speakUp(why: "idle" | "fidgeting") {
+  const step = lesson.steps[current]!;
+  if (solved.has(step.id) || nudged.has(why) || busy()) return false;
+  nudged.add(why);
+  log("nudge", { step: step.id, why });
+  void askTheTutor({ nudge: why });
+  return true;
+}
+
+function fidget() {
+  const now = Date.now();
+  drags = [...drags.filter((t) => now - t < FIDGET_MS), now];
+  // A slider task in progress is the learner doing what was asked, not fidgeting.
+  if (drags.length >= FIDGETS && !task && speakUp("fidgeting")) drags = [];
+}
+
+for (const type of ["pointerdown", "keydown", "wheel"]) {
+  document.addEventListener(type, () => (lastActive = Date.now()), { capture: true, passive: true });
+}
+setInterval(() => {
+  // Time the tutor spends talking, and time away from the tab, isn't the learner being quiet.
+  if (busy() || document.hidden) lastActive = Date.now();
+  else if (Date.now() - lastActive > IDLE_MS && speakUp("idle")) lastActive = Date.now();
+}, 1000);
+
 // ---------- start ----------
 
-tutorSays(["Here's the problem we'll work through together.", lesson.problem]);
+tutorSays(["Here's the problem we'll work through together.", lesson.problem], { spoken: lesson.intro });
 enterStep(0);
