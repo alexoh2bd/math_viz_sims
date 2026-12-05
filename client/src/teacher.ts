@@ -405,14 +405,11 @@ const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekd
 /** The conversation as the student saw it, styled like the lesson's chat. */
 function replaySession(s: ReplaySession, n: number): HTMLElement[] {
   const out: HTMLElement[] = [el("div", "session-mark", el("b", "", `Session ${n + 1}`), `${day(s.startedAt)}, ${clock(s.startedAt)}`)];
-  let lastTutor = false;
   for (const item of s.items) {
     if (item.kind === "step") {
       out.push(el("div", "divider", `Step ${item.index + 1}`, " · ", el("b", "", item.title), el("span", "time", clock(item.at))));
-      lastTutor = false;
     } else if (item.kind === "learner") {
       out.push(el("div", `msg learner${item.mono ? " mono" : ""}`, item.text));
-      lastTutor = false;
     } else {
       const body = el("div", "body");
       if (item.tone) {
@@ -424,8 +421,7 @@ function replaySession(s: ReplaySession, n: number): HTMLElement[] {
         setTex(p, t);
         body.append(p);
       }
-      out.push(el("div", `msg tutor${item.tone ? ` ${item.tone}` : ""}`, el("span", lastTutor ? "avatar hidden" : "avatar"), body));
-      lastTutor = true;
+      out.push(el("div", `msg tutor${item.tone ? ` ${item.tone}` : ""}`, body));
     }
   }
   return out;
