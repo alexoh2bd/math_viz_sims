@@ -4,6 +4,7 @@
    Figma-like canvas with floating controls. Coral is the one accent and
    belongs to the maths. */
 :root {
+  interpolate-size: allow-keywords; /* lets the send button glide to its "Next" width */
   --bg: #fdfdfc;
   --canvas: #f6f5f3;
   --dot: #e0ddd8;
@@ -108,6 +109,15 @@ button { -webkit-tap-highlight-color: transparent; }
 .icon-btn:active, .send:active { transform: scale(0.94); }
 .icon-btn:disabled { opacity: 0.35; pointer-events: none; }
 .send { background: var(--ink); color: #fff; }
+/* The send button doubles as the way on: it widens into "Next" in place once a step is done. */
+.send { grid-template-areas: "a"; justify-items: center; overflow: hidden; white-space: nowrap; font-weight: 500;
+  transition: width 260ms var(--ease), padding 260ms var(--ease), background-color 150ms var(--ease), transform 150ms var(--ease); }
+.send > span { grid-area: a; display: flex; align-items: center; gap: 6px; transition: opacity 180ms var(--ease), transform 220ms var(--ease), filter 180ms var(--ease); }
+.send .go { opacity: 0; transform: translateX(-8px); filter: blur(3px); }
+.send[data-go] { width: auto; padding: 0 12px 0 14px; }
+.send[data-go]:hover { background: #3a3934; }
+.send[data-go] .go { opacity: 1; transform: none; filter: none; }
+.send[data-go] .ic-send { opacity: 0; transform: scale(0.5); }
 .send:disabled { background: var(--line-strong); color: #fff; pointer-events: none; }
 .icon-btn svg, .send svg { width: 16px; height: 16px; stroke-width: 1.8; }
 /* ---------- voice input ----------
@@ -144,7 +154,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .msg.learner.action svg { width: 14px; height: 14px; stroke-width: 1.7; color: var(--coral-ink); flex: none; }
 .msg.learner.spoken { transform-origin: 100% 100%; animation: from-voice 420ms var(--ease) both; }
 @keyframes from-voice { from { opacity: 0; transform: translateY(18px) scale(0.94); filter: blur(4px); } }
-.next-row { display: flex; }
 
 /* ---------- buttons ---------- */
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 14px; border: 0; border-radius: 8px; cursor: pointer; font-weight: 500; white-space: nowrap;

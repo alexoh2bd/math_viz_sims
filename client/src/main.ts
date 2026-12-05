@@ -69,7 +69,8 @@ $("title").textContent = lesson.title;
 $("topic").textContent = lesson.topic;
 document.title = `${lesson.title} · Math Viz Sims`;
 $("back").append(icon(ChevronLeft));
-$("send").append(icon(ArrowUp));
+const goLabel = el("span", "go");
+$("send").append(el("span", "ic-send", icon(ArrowUp)), goLabel);
 $("hint").append(icon(Lightbulb));
 
 // ---------- the conversation ----------
@@ -318,6 +319,8 @@ function guess(step: Step, option: string) {
 const compose = $<HTMLFormElement>("compose");
 const reply = $<HTMLInputElement>("reply");
 const sendBtn = $<HTMLButtonElement>("send");
+/** The step is done and the lesson can move on. */
+let canGoOn = false;
 const hintBtn = $<HTMLButtonElement>("hint");
 /** What the empty input says for this step; the mic shows its own state over it. */
 let basePlaceholder = "";
@@ -329,17 +332,18 @@ function renderComposer(step: Step) {
   const a = step.answer;
   const chips = $("chips");
   chips.replaceChildren();
-  $("nextRow").hidden = !done || ending;
+  canGoOn = done && !ending;
   reply.value = "";
   basePlaceholder =
     ending ? "Explain it in your own words"
-    : done ? "Ask anything about this step"
+    : done ? "Ask about this step"
     : predict ? "Make a guess, or ask a question"
     : a.kind === "expression" ? "Type the formula, or ask a question"
     : a.kind === "number" ? "Type a number, or ask a question"
     : a.kind === "choice" ? "Pick an answer, or ask a question"
     : "Ask a question";
   reply.placeholder = basePlaceholder;
+  renderSend();
   updateHintButton(step);
   if (ending) {
     if (closing === "reflect") {
@@ -352,7 +356,7 @@ function renderComposer(step: Step) {
     return;
   }
   if (done) {
-    renderNext();
+    reply.focus({ preventScroll: true });
     return;
   }
   if (predict) {
@@ -388,10 +392,14 @@ compose.addEventListener("submit", (e) => {
   e.preventDefault();
   const step = lesson.steps[current]!;
   const text = reply.value.trim();
-  if (!text) return;
+  if (!text) {
+    if (canGoOn) goOn();
+    return;
+  }
   const spoken = compose.dataset.spoken !== undefined;
   delete compose.dataset.spoken;
   reply.value = "";
+  renderSend();
   if (closing === "reflect") {
     learnerSays(text, false, spoken);
     log("reflect", { text });
@@ -549,20 +557,33 @@ hintBtn.addEventListener("click", () => {
   updateHintButton(step);
 });
 
-function renderNext() {
-  const next = $<HTMLButtonElement>("next");
+/**
+ * Once a step is done, the send button turns into the way on: "Next", in the
+ * same spot, so nothing new appears. Typing a question turns it back into send,
+ * and Enter in an empty box moves on.
+ */
+function renderSend() {
+  const go = canGoOn && !reply.value.trim();
   const following = lesson.steps[current + 1];
-  if (following) next.replaceChildren(`Next: ${following.title}`, icon(ArrowRight));
-  else if (user) next.replaceChildren("Back to your lessons", icon(ArrowRight));
-  else next.replaceChildren("Start over", icon(RotateCcw));
-  next.focus({ preventScroll: true });
+  if (go) {
+    const [label, ic] = following ? ["Next", ArrowRight] : user ? ["Your lessons", ArrowRight] : ["Start over", RotateCcw];
+    goLabel.replaceChildren(label, icon(ic));
+    sendBtn.dataset.go = "";
+  } else {
+    delete sendBtn.dataset.go;
+  }
+  sendBtn.setAttribute("aria-label", go ? (following ? `Next: ${following.title}` : goLabel.textContent!) : canGoOn ? "Send" : "Check answer");
+  if (go && following) sendBtn.dataset.tip = following.title;
+  else delete sendBtn.dataset.tip;
 }
-$("next").addEventListener("click", () => {
+reply.addEventListener("input", renderSend);
+
+function goOn() {
   voice.stop();
   if (current + 1 < lesson.steps.length) enterStep(current + 1);
   else if (user) location.href = "/";
   else location.reload();
-});
+}
 
 // ---------- scene toolbar ----------
 
