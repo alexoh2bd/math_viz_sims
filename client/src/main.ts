@@ -5,7 +5,7 @@ import { cubicSwirl } from "../../shared/lessons/cubic-swirl.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
 import { checkTask, type SceneTask, TASK_TOOL, type TaskKind } from "../../shared/tasks.ts";
-import { mountChatGpt } from "./chatgpt.ts";
+import { mountModelSwitch } from "./chatgpt.ts";
 import { startSession } from "./log.ts";
 import { Mic, type MicState } from "./mic.ts";
 import { MathScene } from "./scene.ts";
@@ -17,7 +17,8 @@ import { Waveform } from "./waveform.ts";
 const lesson = cubicSwirl;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
-mountChatGpt(document.querySelector<HTMLElement>(".chat-head")!);
+/** Which model the tutor runs on, picked in the chat header. */
+const tutorModel = mountModelSwitch(document.querySelector<HTMLElement>(".title-row .actions")!);
 const icon = (node: IconNode) => createElement(node, { "aria-hidden": "true" });
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children: (Node | string)[]) {
   const e = document.createElement(tag);
@@ -142,7 +143,7 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidg
   const sentences = new SentenceSplitter((s) => voice.say(s, speaker));
   const actions: SceneAction[] = [];
   const { ok } = await askTutor(
-    { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, wrongAnswer: opts.wrongAnswer, tries, nudge: opts.nudge },
+    { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, wrongAnswer: opts.wrongAnswer, tries, nudge: opts.nudge, provider: tutorModel() },
     {
       text: (t) => {
         if (turn.signal.aborted) return;
@@ -181,7 +182,7 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidg
     sentences.flush();
   }
   if (text) history.push({ role: "tutor", text });
-  log("tutor", { step: lesson.steps[current]!.id, reply: text, actions, nudge: opts.nudge ?? null, ok });
+  log("tutor", { step: lesson.steps[current]!.id, reply: text, actions, nudge: opts.nudge ?? null, provider: tutorModel(), ok });
 }
 
 function stepDivider(i: number, step: Step) {

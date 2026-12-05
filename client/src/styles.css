@@ -39,6 +39,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .chat-head { display: grid; gap: 12px; padding: 16px 24px 14px; border-bottom: 1px solid var(--line); }
 .title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .title-row .icon-btn { margin: -2px -6px 0 0; }
+.title-row .actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .title { display: grid; line-height: 1.45; }
 .topic { color: var(--muted); font-size: 13px; }
 .title b { font-weight: 500; }

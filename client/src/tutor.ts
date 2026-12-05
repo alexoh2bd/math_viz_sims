@@ -14,6 +14,7 @@ export type TutorTurn = {
   tries?: number;
   /** Set when the tutor speaks up unprompted instead of replying. */
   nudge?: "idle" | "fidgeting";
+  provider: "openrouter" | "chatgpt";
 };
 
 /**

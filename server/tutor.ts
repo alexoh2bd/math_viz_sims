@@ -7,6 +7,10 @@ const MAX_HISTORY = 40;
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
 
+/** The models the tutor can run on; the learner picks one per turn. */
+export const PROVIDERS = ["openrouter", "chatgpt"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
 /** Why the tutor speaks up without being asked. */
 export const NUDGES = ["idle", "fidgeting"] as const;
 export type Nudge = (typeof NUDGES)[number];
@@ -27,6 +31,7 @@ export type TutorRequest = {
   /** Wrong answers so far on this step. */
   tries?: number;
   nudge?: Nudge;
+  provider: Provider;
 };
 
 /** One line of the streamed reply (newline-delimited JSON). */
@@ -51,17 +56,17 @@ export type TutorModel = {
 };
 
 /**
- * One Socratic tutor turn. Text streams to the learner as it is written;
- * scene tool calls are checked here and passed on as scene actions. With no
- * model configured, turns are refused.
+ * One Socratic tutor turn on the model the turn asks for. Text streams to the
+ * learner as it is written; scene tool calls are checked here and passed on as
+ * scene actions. A model that isn't configured refuses the turn.
  */
-export function createTutor(opts: { model: TutorModel | null }) {
+export function createTutor(opts: { models: Partial<Record<Provider, TutorModel>> }) {
   return async function respond(body: unknown): Promise<Response> {
     const req = parseRequest(body);
     if (typeof req === "string") return Response.json({ error: req }, { status: 400 });
-    if (!opts.model) return Response.json({ error: "the tutor is not configured" }, { status: 503 });
+    const model = opts.models[req.provider];
+    if (!model) return Response.json({ error: `the ${req.provider} model is not configured` }, { status: 503 });
     const lesson = lessons[req.lessonId]!;
-    const model = opts.model;
 
     const stream = new ReadableStream<Uint8Array>({
       async start(controller) {
@@ -303,5 +308,7 @@ function parseRequest(body: unknown): TutorRequest | string {
   // Without a nudge the tutor is replying, so there must be something to reply to.
   if (!nudge && history.at(-1)!.role !== "learner") return "the last history line must be the learner's";
   const tries = typeof b.tries === "number" && Number.isInteger(b.tries) && b.tries >= 0 ? b.tries : 0;
-  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, wrongAnswer: b.wrongAnswer === true, tries, nudge };
+  if (b.provider !== undefined && !(PROVIDERS as readonly unknown[]).includes(b.provider)) return `provider must be one of ${PROVIDERS.join(", ")}`;
+  const provider = (b.provider as Provider | undefined) ?? "openrouter";
+  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, wrongAnswer: b.wrongAnswer === true, tries, nudge, provider };
 }
