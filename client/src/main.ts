@@ -110,6 +110,7 @@ function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string
 function learnerSays(text: string, mono: boolean, spoken = false) {
   voice.stop();
   stopTutor();
+  scene.fadeInk();
   thread.append(el("div", `msg learner${mono ? " mono" : ""}${spoken ? " spoken" : ""}`, text));
   history.push({ role: "learner", text });
   lastSpeaker = "learner";
@@ -120,6 +121,7 @@ function learnerSays(text: string, mono: boolean, spoken = false) {
 function learnerDid(text: string, forTutor: string) {
   voice.stop();
   stopTutor();
+  scene.fadeInk();
   thread.append(el("div", "msg learner action", icon(Hand), text));
   history.push({ role: "learner", text: `(In the scene) ${forTutor}` });
   lastSpeaker = "learner";
@@ -138,6 +140,10 @@ function stopTutor() {
 /**
  * Lets the tutor model reply to the learner's last line, or speak up
  * unprompted with a nudge, streaming into the thread and the voice.
+ *
+ * What the tutor does in the scene happens as its voice reaches the words it
+ * goes with: each action rides in the sentence it was written in, and a task
+ * appears once the tutor has finished speaking. Its marks from before fade first.
  */
 async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidgeting"; fallback?: string } = {}) {
   stopTutor();
@@ -147,8 +153,11 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidg
   const { body, speaker } = tutorMessage();
   const p = el("p", "typing");
   body.append(p);
+  scene.fadeInk();
   let text = "";
-  const sentences = new SentenceSplitter((s) => voice.say(s, speaker));
+  /** The reply as the tutor wrote it, cues included, for the tutor to see again next turn. */
+  let written = "";
+  const sentences = new SentenceSplitter<() => void>((s, cues) => voice.say(s, speaker, cues.map((c) => ({ at: c.at, run: c.item }))));
   const actions: SceneAction[] = [];
   const { ok } = await askTutor(
     { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, wrongAnswer: opts.wrongAnswer, tries, nudge: opts.nudge, provider: tutorModel() },
@@ -156,24 +165,28 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidg
       text: (t) => {
         if (turn.signal.aborted) return;
         text += t;
+        written += t;
         p.classList.remove("typing");
         setTex(p, text);
         sentences.push(t);
         scrollDown();
       },
-      action: (a) => {
+      action: (a, cue) => {
         if (turn.signal.aborted) return;
         actions.push(a);
-        run([a]);
+        written += `[[${cue}]]`;
+        sentences.cue(() => run([a]));
       },
       task: (t) => {
         if (turn.signal.aborted) return;
-        setTask(t);
+        sentences.cue(() => setTask(t));
       },
     },
     turn.signal,
   );
   if (tutorTurn === turn) tutorTurn = null;
+  // The last words, and anything cued after them.
+  if (!turn.signal.aborted) sentences.flush();
   if (!text.trim()) {
     // Nothing came back (no connection, no key, or interrupted before a word): fall back to the lesson's own words.
     // Speaking up unprompted has nothing to fall back to: better silence than a canned line.
@@ -186,10 +199,9 @@ async function askTheTutor(opts: { wrongAnswer?: boolean; nudge?: "idle" | "fidg
       p.closest(".msg")?.remove();
       ({ lastSpeaker, tutorAvatar } = before);
     }
-  } else if (!turn.signal.aborted) {
-    sentences.flush();
+    written = text;
   }
-  if (text) history.push({ role: "tutor", text });
+  if (written) history.push({ role: "tutor", text: written });
   log("tutor", { step: lesson.steps[current]!.id, reply: text, actions, nudge: opts.nudge ?? null, provider: tutorModel(), ok });
 }
 
@@ -213,22 +225,15 @@ function renderProgress() {
   $("stepCount").textContent = `${Math.min(current + 1, lesson.steps.length)} / ${lesson.steps.length}`;
 }
 
-/** True while the lesson or the tutor is changing the scene, so their changes don't count as the learner's. */
-let lessonDriving = false;
-
+/** Carries out scene actions from the lesson or the tutor; the scene marks their changes as not the learner's. */
 function run(actions: SceneAction[] | undefined) {
-  lessonDriving = true;
-  try {
-    for (const a of actions ?? []) {
-      if (a.type === "readout") {
-        if (a.on) readouts.add(a.name);
-        else readouts.delete(a.name);
-      } else {
-        scene.apply(a);
-      }
+  for (const a of actions ?? []) {
+    if (a.type === "readout") {
+      if (a.on) readouts.add(a.name);
+      else readouts.delete(a.name);
+    } else {
+      scene.apply(a);
     }
-  } finally {
-    lessonDriving = false;
   }
 }
 
@@ -386,6 +391,7 @@ hintBtn.addEventListener("click", () => {
   log("hint", { step: step.id, n: n + 1 });
   voice.stop();
   stopTutor();
+  scene.fadeInk();
   tutorSays(hint, { tone: "hint" });
   updateHintButton(step);
 });
@@ -485,15 +491,22 @@ function slider(label: string, ic: IconNode, min: number, max: number, step: num
   return el("label", "slider", icon(ic), label, input, out);
 }
 
-scene.onChange((c) => {
-  log("scene", c);
+scene.onChange((c, driven) => {
   const step = lesson.steps[current]!;
-  if (c.kind === "walk_done") renderTools(step);
   if (step.answer.kind === "scene" && !solved.has(step.id)) {
     const r = checkAnswer(step.answer, "", scene.state);
     if (r.ok) markSolved(step);
   }
-  if (!lessonDriving) watchTask(c);
+  if (driven) {
+    // The lesson or the tutor moved the radius: the slider follows.
+    if (c.kind === "radius") renderTools(step);
+    return;
+  }
+  log("scene", c);
+  if (c.kind === "walk_done") renderTools(step);
+  // The learner acting is the learner moving on from what the tutor marked.
+  scene.fadeInk();
+  watchTask(c);
 });
 
 // ---------- hands-on tasks from the tutor ----------

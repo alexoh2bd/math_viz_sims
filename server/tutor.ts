@@ -1,4 +1,5 @@
-import { LAYERS, type Lesson, type SceneAction, TARGETS, VIEWS } from "../shared/lesson.ts";
+import { CUE_GUIDE, type CuePiece, CueStream, parseCue } from "../shared/cues.ts";
+import type { Lesson, SceneAction } from "../shared/lesson.ts";
 import { lessons } from "../shared/lessons/index.ts";
 import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
 
@@ -37,7 +38,8 @@ export type TutorRequest = {
 /** One line of the streamed reply (newline-delimited JSON). */
 export type TutorEvent =
   | { type: "text"; text: string }
-  | { type: "action"; action: SceneAction }
+  /** A scene cue the tutor wrote at this point in the text; `cue` is how it was written. */
+  | { type: "action"; action: SceneAction; cue: string }
   | { type: "task"; task: SceneTask }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -57,8 +59,9 @@ export type TutorModel = {
 
 /**
  * One Socratic tutor turn on the model the turn asks for. Text streams to the
- * learner as it is written; scene tool calls are checked here and passed on as
- * scene actions. A model that isn't configured refuses the turn.
+ * learner as it is written; the scene cues in it are checked here and passed on
+ * as scene actions in their place in the text, and a hands-on task comes as a
+ * tool call. A model that isn't configured refuses the turn.
  */
 export function createTutor(opts: { models: Partial<Record<Provider, TutorModel>> }) {
   return async function respond(body: unknown): Promise<Response> {
@@ -94,29 +97,37 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
   let taskSet = false;
   let wrote = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => send({ type: "text", text: t }) });
-    if (text) wrote = true;
+    const cues = new CueStream();
+    const pass = (pieces: CuePiece[]) => {
+      for (const piece of pieces) {
+        if ("text" in piece) {
+          wrote = true;
+          send({ type: "text", text: piece.text });
+          continue;
+        }
+        const action = parseCue(lesson, piece.cue);
+        // A cue that doesn't read is left out; the words around it still stand.
+        if (typeof action === "string") console.warn(`tutor cue [[${piece.cue}]] refused: ${action}`);
+        else send({ type: "action", action, cue: piece.cue });
+      }
+    };
+    const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => pass(cues.push(t)) });
+    pass(cues.flush());
     if (!toolCalls.length) return;
     messages.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
     for (const call of toolCalls) {
       const reply = (content: string) => messages.push({ role: "tool", tool_call_id: call.id, content });
-      if (call.function.name === "ask_in_scene") {
-        const task = taskSet ? "only one task at a time" : toTask(lesson, call.function.arguments);
-        if (typeof task === "string") {
-          reply(`Not set: ${task}`);
-        } else {
-          taskSet = true;
-          send({ type: "task", task });
-          reply("The task is on screen. Leave it to the learner; the lesson will tell you when they have done it.");
-        }
+      if (call.function.name !== "ask_in_scene") {
+        reply(`There is no tool called ${call.function.name}. Use the scene through cues in your text, like [[point 0.5 0]].`);
         continue;
       }
-      const result = toAction(lesson, call.function.name, call.function.arguments);
-      if (typeof result === "string") {
-        reply(`Not done: ${result}`);
+      const task = taskSet ? "only one task at a time" : toTask(lesson, call.function.arguments);
+      if (typeof task === "string") {
+        reply(`Not set: ${task}`);
       } else {
-        send({ type: "action", action: result });
-        reply("Done; the learner sees it now.");
+        taskSet = true;
+        send({ type: "task", task });
+        reply("The task is on screen. Leave it to the learner; the lesson will tell you when they have done it.");
       }
     }
     // A reply already written stands on its own; only ask again when the model has said nothing yet.
@@ -124,19 +135,9 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
   }
 }
 
-// ---------- scene tools ----------
+// ---------- the hands-on task tool ----------
 
 const TOOLS: ChatTool[] = [
-  tool("highlight", "Make part of the scene pulse so the learner looks at it.", {
-    target: { type: "string", enum: [...TARGETS], description: "region: the disk D; boundary or rim: the circle C; solid: the curl solid over D" },
-  }),
-  tool("annotate", "Pin a short label in the scene at a point (x, y on the plane, z = height).", {
-    x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
-    text: { type: "string", description: "At most 40 characters." },
-  }),
-  tool("camera", "Turn the camera to a preset view.", { view: { type: "string", enum: [...VIEWS] } }),
-  tool("set_radius", "Change the radius of the circle C.", { value: { type: "number" } }),
-  tool("show_layer", "Show or hide a layer of the scene.", { layer: { type: "string", enum: [...LAYERS] }, on: { type: "boolean" } }),
   tool(
     "ask_in_scene",
     "Give the learner one small hands-on task, shown as a card over the scene; the tool it needs appears for them. " +
@@ -177,39 +178,6 @@ export function toTask(lesson: Lesson, rawArgs: string): SceneTask | string {
   if (typeof min !== "number" || typeof max !== "number" || !Number.isFinite(min) || !Number.isFinite(max)) return "min and max must be numbers";
   if (min < lo || max > hi || min > max) return `bounds must satisfy ${lo} <= min <= max <= ${Number(hi.toFixed(2))}`;
   return { prompt, kind, min, max };
-}
-
-/** Checks a tool call against the lesson. Returns the scene action, or why it was refused. */
-export function toAction(lesson: Lesson, name: string, rawArgs: string): SceneAction | string {
-  let a: Record<string, unknown>;
-  try {
-    a = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
-  } catch {
-    return "arguments were not valid JSON";
-  }
-  const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-  const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === "string" && (list as readonly string[]).includes(v);
-  switch (name) {
-    case "highlight":
-      return oneOf(TARGETS, a.target) ? { type: "highlight", target: a.target } : `target must be one of ${TARGETS.join(", ")}`;
-    case "camera":
-      return oneOf(VIEWS, a.view) ? { type: "camera", view: a.view } : `view must be one of ${VIEWS.join(", ")}`;
-    case "show_layer":
-      return oneOf(LAYERS, a.layer) && typeof a.on === "boolean" ? { type: "showLayer", layer: a.layer, on: a.on } : `layer must be one of ${LAYERS.join(", ")} and on a boolean`;
-    case "set_radius": {
-      const [lo, hi] = lesson.region.radiusRange;
-      return isNum(a.value) && a.value >= lo && a.value <= hi ? { type: "setRadius", value: a.value } : `value must be between ${lo} and ${hi}`;
-    }
-    case "annotate": {
-      const E = lesson.extent;
-      if (![a.x, a.y, a.z].every(isNum) || typeof a.text !== "string" || !a.text.trim()) return "needs numbers x, y, z and a text";
-      const [x, y, z] = [a.x, a.y, a.z] as number[];
-      if (Math.abs(x!) > E || Math.abs(y!) > E || z! < 0 || z! > 10) return `x and y must be within ±${E}, z between 0 and 10`;
-      return { type: "annotate", at: [x!, y!, z!], text: a.text.trim().slice(0, 40) };
-    }
-    default:
-      return `there is no tool called ${name}`;
-  }
 }
 
 // ---------- prompt ----------
@@ -253,10 +221,22 @@ How to teach:
 - One to three short sentences. Warm, calm, plain words. Your replies are also read aloud.
 - Write maths as inline TeX between single dollar signs, like $3x^2$. No markdown: no asterisks, lists, headings or bold.
 - Prefer doing to telling. When the learner could see something for themselves, set one small hands-on task with ask_in_scene and say what to notice. The lesson tells you when they have done it, in a line starting "(In the scene)".
-- Use the scene when it helps: highlight, annotate, change the view, the radius or a layer with the tools, and say in words what to look at.
+- Teach at the board: when you mention something in the scene, mark it as you say it (see "Pointing at the scene").
 - You never decide whether an answer is right; the lesson checks answers typed in the chat. If the learner seems to have the answer, invite them to type it.
 - Stay on this lesson; steer back gently from anything else.
 - Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then say one short sentence offering one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
+
+Pointing at the scene:
+Write a cue in double square brackets right after the words it illustrates. The learner never sees or hears the cue; the mark appears in the scene as your voice reaches that spot, so "this arrow [[vector 0.8 0]]" lands on "this arrow".
+${CUE_GUIDE.map(([use, what]) => `- ${use}: ${what}`).join("\n")}
+How to use them:
+- Mark what you are talking about, and only that: usually one cue, at most three in a reply.
+- Let the words carry it: "this arrow", "out here", "follow it round". Never describe your marks ("I've drawn a ring").
+- Coordinates are the maths ones: x and y on the plane, each within ±${lesson.extent}. C is the circle centred at the origin with the radius shown below, travelled counterclockwise; angle 0 is the +x axis, 90 the +y axis.
+- Your marks fade when the learner acts and when you reply again; mark something again to refer back to it.
+- A mark never gives the answer away: don't label the thing they are asked to find.
+- Marks are you showing. When the learner could find it out by doing it, set a task with ask_in_scene instead.
+For example: "Look at the field right here [[vector 0.8 0]]. Which way would it push you if you stood on the circle?" or "Walk with me from here [[trace 0 90]]: is the field helping you along, or fighting you?"
 
 Lesson: ${lesson.title}
 Problem: ${lesson.problem}

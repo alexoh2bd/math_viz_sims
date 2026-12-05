@@ -21,17 +21,38 @@ export type Readout = "circulation" | "volume";
 export const VIEWS = ["default", "top", "side"] as const;
 export type View = (typeof VIEWS)[number];
 
-/** Where a highlight or annotation points. */
-export const TARGETS = ["region", "boundary", "solid", "rim"] as const;
+/** What a highlight makes pulse. */
+export const TARGETS = ["region", "boundary", "solid", "rim", "arrows"] as const;
 export type Target = (typeof TARGETS)[number];
 
-/** Changes to the scene a step (and later the tutor) can make. */
+/**
+ * The tutor's ink: marks drawn over the scene as it talks, the way a teacher
+ * sketches on the board. Points are (x, y) on the plane; angles are degrees
+ * counterclockwise from the positive x-axis. Ink fades once the learner acts.
+ */
+export type Mark =
+  /** A ring on the plane: "here". */
+  | { kind: "point"; at: [number, number] }
+  /** The field's own arrow at a point, drawn bold from its base. */
+  | { kind: "vector"; at: [number, number] }
+  /** An arrow sketched on the plane from one point to another. */
+  | { kind: "arrow"; from: [number, number]; to: [number, number] }
+  /** A stroke along C from one angle to another, in the direction of travel. */
+  | { kind: "trace"; from: number; to: number }
+  /** A short label; height z defaults to the surface under it. */
+  | { kind: "label"; at: [number, number, number?]; text: string }
+  /** A demonstration paddle wheel that spins with the curl but isn't the learner's. */
+  | { kind: "wheel"; at: [number, number] };
+
+/** Changes to the scene a step or the tutor can make. */
 export type SceneAction =
   | { type: "showLayer"; layer: Layer; on: boolean }
   | { type: "highlight"; target: Target }
   | { type: "annotate"; at: [number, number, number]; text: string }
+  /** Glides the radius of C to a value. */
   | { type: "setRadius"; value: number }
   | { type: "camera"; view: View }
+  | { type: "mark"; mark: Mark }
   | { type: "readout"; name: Readout; on: boolean };
 
 /** What the scene looks like to a check: plain data, no three.js. */

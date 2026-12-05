@@ -1,9 +1,8 @@
 import { describe, expect, test } from "vitest";
-import { SentenceSplitter } from "../shared/sentences.ts";
 import { cubicSwirl } from "../shared/lessons/cubic-swirl.ts";
 import { createChatGptModel } from "./chatgpt-model.ts";
 import { createOpenRouterModel } from "./openrouter.ts";
-import { createTutor, systemPrompt, toAction, toTask, type TutorEvent, type TutorRequest } from "./tutor.ts";
+import { createTutor, systemPrompt, toTask, type TutorEvent, type TutorRequest } from "./tutor.ts";
 
 /** An OpenRouter stand-in: each call returns the next scripted stream of deltas, and records what it was sent. */
 function fakeOpenRouter(rounds: object[][]) {
@@ -33,31 +32,42 @@ async function events(res: Response): Promise<TutorEvent[]> {
 const replyText = (es: TutorEvent[]) => es.flatMap((e) => (e.type === "text" ? [e.text] : [])).join("");
 
 describe("tutor", () => {
-  test("streams the reply and passes scene tool calls on as actions", async () => {
-    const { fetchFn } = fakeOpenRouter([
+  test("streams the reply, with each scene cue passed on in its place in the text", async () => {
+    const { fetchFn, sent } = fakeOpenRouter([
       [
-        { content: "Look at the rim. " },
-        { content: "What happens to $x^3$ there?" },
-        { tool_calls: [{ index: 0, id: "c1", function: { name: "highlight", arguments: '{"tar' } }] },
-        { tool_calls: [{ index: 0, function: { arguments: 'get":"rim"}' } }] },
+        { content: "Look at the rim [[high" },
+        { content: "light rim]]. What does the field do out here [[point 1 0]]?" },
       ],
     ]);
-    const res = await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn })  } })(turn());
+    const res = await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn());
     expect(res.headers.get("content-type")).toBe("application/x-ndjson");
     const es = await events(res);
-    expect(replyText(es)).toBe("Look at the rim. What happens to $x^3$ there?");
-    expect(es).toContainEqual({ type: "action", action: { type: "highlight", target: "rim" } });
+    expect(replyText(es)).toBe("Look at the rim. What does the field do out here?");
+    // Each action arrives right after the words it goes with.
+    const order = es.flatMap((e) => (e.type === "text" ? [e.text] : e.type === "action" ? [`<${e.cue}>`] : []));
+    expect(order.join("")).toBe("Look at the rim<highlight rim>. What does the field do out here<point 1 0>?");
+    expect(es).toContainEqual({ type: "action", action: { type: "highlight", target: "rim" }, cue: "highlight rim" });
+    expect(es).toContainEqual({ type: "action", action: { type: "mark", mark: { kind: "point", at: [1, 0] } }, cue: "point 1 0" });
     expect(es.at(-1)).toEqual({ type: "done" });
+    expect(sent).toHaveLength(1);
   });
 
-  test("when the model only uses a tool, it is asked again so the learner gets words", async () => {
+  test("a cue that doesn't read is left out, and the words around it still stand", async () => {
+    const { fetchFn } = fakeOpenRouter([[{ content: "Here [[teleport 1 2]] it is, out at [[point 99 0]] the edge." }]]);
+    const es = await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn()));
+    expect(replyText(es)).toBe("Here it is, out at the edge.");
+    expect(es.some((e) => e.type === "action")).toBe(false);
+  });
+
+  test("when the model only sets a task, it is asked again so the learner gets words", async () => {
+    const task = { prompt: "Drop a wheel at the centre", kind: "wheel", max: 0.2 };
     const { fetchFn, sent } = fakeOpenRouter([
-      [{ tool_calls: [{ index: 0, id: "c1", function: { name: "camera", arguments: '{"view":"top"}' } }] }],
-      [{ content: "From above, which wheels turn fastest?" }],
+      [{ tool_calls: [{ index: 0, id: "c1", function: { name: "ask_in_scene", arguments: JSON.stringify(task) } }] }],
+      [{ content: "Watch how fast it turns." }],
     ]);
-    const es = await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn })  } })(turn()));
-    expect(es).toContainEqual({ type: "action", action: { type: "camera", view: "top" } });
-    expect(replyText(es)).toBe("From above, which wheels turn fastest?");
+    const es = await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn()));
+    expect(es).toContainEqual({ type: "task", task: { ...task, min: 0 } });
+    expect(replyText(es)).toBe("Watch how fast it turns.");
     expect(sent[1]!.messages.at(-1)).toMatchObject({ role: "tool" });
   });
 
@@ -170,40 +180,5 @@ describe("scene tasks from the tutor", () => {
     expect(toTask(cubicSwirl, '{"prompt":"x","kind":"rings","min":10,"max":4}')).toMatch(/bounds/);
     expect(toTask(cubicSwirl, '{"prompt":"Fly","kind":"teleport"}')).toMatch(/kind must be/);
     expect(toTask(cubicSwirl, '{"kind":"walk"}')).toMatch(/prompt/);
-  });
-});
-
-describe("scene tools", () => {
-  test("valid calls become scene actions", () => {
-    expect(toAction(cubicSwirl, "set_radius", '{"value":1.5}')).toEqual({ type: "setRadius", value: 1.5 });
-    expect(toAction(cubicSwirl, "show_layer", '{"layer":"solid","on":true}')).toEqual({ type: "showLayer", layer: "solid", on: true });
-    expect(toAction(cubicSwirl, "annotate", '{"x":1,"y":0,"z":1,"text":"steepest here"}')).toEqual({ type: "annotate", at: [1, 0, 1], text: "steepest here" });
-  });
-
-  test("out-of-range or unknown calls are refused with a reason", () => {
-    expect(toAction(cubicSwirl, "set_radius", '{"value":9}')).toMatch(/between 0.4 and 2/);
-    expect(toAction(cubicSwirl, "highlight", '{"target":"sky"}')).toMatch(/one of/);
-    expect(toAction(cubicSwirl, "annotate", '{"x":99,"y":0,"z":1,"text":"x"}')).toMatch(/within/);
-    expect(toAction(cubicSwirl, "teleport", "{}")).toMatch(/no tool/);
-    expect(toAction(cubicSwirl, "camera", "{not json")).toMatch(/JSON/);
-  });
-});
-
-describe("sentences for the voice", () => {
-  const split = (pieces: string[]) => {
-    const out: string[] = [];
-    const s = new SentenceSplitter((x) => out.push(x));
-    for (const p of pieces) s.push(p);
-    s.flush();
-    return out;
-  };
-
-  test("splits on sentence ends as text streams in", () => {
-    expect(split(["Look at the ri", "m. What do you", " see? Tell me."])).toEqual(["Look at the rim.", "What do you see?", "Tell me."]);
-  });
-
-  test("does not split inside maths or decimals", () => {
-    expect(split(["The volume is $4.712$. ", "Close to 4.7 units. Yes."])).toEqual(["The volume is $4.712$.", "Close to 4.7 units.", "Yes."]);
-    expect(split(["Is it $a. b$? Maybe."])).toEqual(["Is it $a. b$?", "Maybe."]);
   });
 });

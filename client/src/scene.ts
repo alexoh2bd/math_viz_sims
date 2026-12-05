@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { circulationAlongCircle, curl, curlVolumeOverDisk } from "../../shared/fieldmath.ts";
-import type { Layer, Lesson, SceneAction, SceneChange, SceneState, Target, View } from "../../shared/lesson.ts";
+import type { Layer, Lesson, Mark, SceneAction, SceneChange, SceneState, Target, View } from "../../shared/lesson.ts";
 
 /** Maths coordinates (x, y, height z) to three.js (x right, y up, -z away). */
 const V = (x: number, y: number, z = 0) => new THREE.Vector3(x, z, -y);
@@ -20,6 +20,9 @@ const C = {
   walk: 0xf2b705,
   ringA: 0xfa7046,
   ringB: 0xffb39c,
+  /** The tutor's pen: everything the tutor draws or lights up, so its marks never read as the lesson's own. */
+  pen: 0x2f66e0,
+  paper: 0xfffdf9,
 };
 
 const VIEWS: Record<View, { az: number; el: number; dist: number }> = {
@@ -33,6 +36,44 @@ const RING_CUT = { width: Math.PI / 3, start: VIEWS.default.az + Math.PI / 6 };
 
 const WALK_SECONDS = 6;
 const MAX_PROBES = 8;
+/** How long the tutor takes to glide the radius somewhere new. */
+const GLIDE_SECONDS = 0.9;
+const FADE_SECONDS = 0.45;
+
+const easeOut = (t: number) => 1 - (1 - t) ** 3;
+const easeInOut = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
+const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
+
+/** The tutor's marks over the scene, as the tutor writes them, for describing back to it. */
+function describeMark(m: Mark): string {
+  const p = (x: number, y: number) => `(${x.toFixed(2)}, ${y.toFixed(2)})`;
+  switch (m.kind) {
+    case "point": return `point at ${p(...m.at)}`;
+    case "vector": return `the field's arrow at ${p(...m.at)}`;
+    case "wheel": return `demonstration wheel at ${p(...m.at)}`;
+    case "arrow": return `arrow from ${p(...m.from)} to ${p(...m.to)}`;
+    case "trace": return `trace along C from ${m.from}° to ${m.to}°`;
+    case "label": return `label "${m.text}" at ${p(m.at[0], m.at[1])}`;
+  }
+}
+
+/**
+ * One mark of the tutor's ink. It waits for its turn (marks draw one after
+ * another), draws itself in, and fades away when told to.
+ */
+type Ink = {
+  mark: Mark;
+  obj: THREE.Object3D;
+  /** Materials to fade, with the opacity each has when fully shown. */
+  mats: { mat: THREE.Material; base: number }[];
+  label?: HTMLElement;
+  /** Scene-clock time it starts drawing, and how long the drawing takes. */
+  start: number;
+  draw: number;
+  /** Poses the mark `t` seconds into its life (t >= 0); returns the opacity it should have. */
+  pose: (t: number, dt: number) => number;
+  fadeFrom?: number;
+};
 
 export class MathScene {
   readonly state: SceneState;
@@ -48,9 +89,9 @@ export class MathScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
   private readonly controls: OrbitControls;
-  private readonly groups = {} as Record<Layer | "ground" | "marks", THREE.Group>;
+  private readonly groups = {} as Record<Layer | "ground" | "marks" | "ink", THREE.Group>;
   private readonly visible = new Set<Layer>();
-  private readonly listeners: ((c: SceneChange) => void)[] = [];
+  private readonly listeners: ((c: SceneChange, driven: boolean) => void)[] = [];
   private readonly cmax: number;
   private cum: Float64Array = new Float64Array(1);
   private probeTool = false;
@@ -59,6 +100,13 @@ export class MathScene {
   private walking = false;
   private camTween: { from: THREE.Vector3; to: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; t: number } | null = null;
   private pulses: { target: Target; t: number }[] = [];
+  private glide: { from: number; to: number; t: number } | null = null;
+  private inks: Ink[] = [];
+  /** Seconds since the scene started; ink is timed against it. */
+  private clock = 0;
+  /** When the ink being drawn now will be finished, so the next mark waits its turn. */
+  private inkFree = 0;
+  private fmax = 1;
   private readonly mat = {
     arrowIn: new THREE.MeshBasicMaterial({ color: C.arrowIn, side: THREE.DoubleSide }),
     arrowOut: new THREE.MeshBasicMaterial({ color: C.arrowOut, side: THREE.DoubleSide }),
@@ -98,7 +146,7 @@ export class MathScene {
     sun.position.set(4, 9, 5);
     this.scene.add(sun);
 
-    for (const name of ["ground", "marks", "arrows", "region", "boundary", "wheels", "solid", "rings", "walker"] as const) {
+    for (const name of ["ground", "marks", "arrows", "region", "boundary", "wheels", "solid", "rings", "walker", "ink"] as const) {
       this.groups[name] = new THREE.Group();
       this.scene.add(this.groups[name]);
     }
@@ -117,9 +165,13 @@ export class MathScene {
     });
   }
 
-  // ---------- public API: what steps (and later the tutor) can do ----------
+  // ---------- public API: what the learner, the steps and the tutor can do ----------
 
-  onChange(fn: (c: SceneChange) => void) {
+  /**
+   * Hears every change to the scene. `driven` is true when the lesson or the
+   * tutor made it (through apply()), false when the learner did.
+   */
+  onChange(fn: (c: SceneChange, driven: boolean) => void) {
     this.listeners.push(fn);
   }
 
@@ -150,34 +202,48 @@ export class MathScene {
       case "annotate":
         this.annotate(action.at, action.text);
         break;
-      case "setRadius":
-        this.setRadius(action.value);
+      case "setRadius": {
+        const [lo, hi] = this.lesson.region.radiusRange;
+        this.glide = { from: this.state.radius, to: Math.min(hi, Math.max(lo, action.value)), t: 0 };
         break;
+      }
       case "camera":
         this.moveCamera(this.viewPosition(action.view), this.fit().target);
+        break;
+      case "mark":
+        this.ink(action.mark);
         break;
       case "readout":
         break; // readouts are page UI, handled by the step runner
     }
   }
 
+  /** Clears the step's labels and the tutor's ink at once, for a new step. */
   clearMarks() {
     for (const c of [...this.groups.marks.children]) {
       c.removeFromParent();
       if (c instanceof CSS2DObject) c.element.remove();
     }
+    for (const ink of this.inks) this.dropInk(ink);
+    this.inks = [];
+    this.inkFree = 0;
   }
 
+  /** Fades the tutor's ink away: the learner has moved on, or the tutor is about to say something new. */
+  fadeInk() {
+    for (const ink of this.inks) {
+      if (ink.fadeFrom !== undefined) continue;
+      // A mark still waiting its turn just never appears.
+      ink.fadeFrom = this.clock < ink.start ? -Infinity : this.clock;
+    }
+    this.inkFree = Math.min(this.inkFree, this.clock);
+  }
+
+  /** The learner dragging the radius. */
   setRadius(value: number) {
-    const [lo, hi] = this.lesson.region.radiusRange;
-    const before = this.fit();
-    this.state.radius = Math.min(hi, Math.max(lo, value));
-    this.rebuildForRadius();
-    // Keep the whole bowl in frame: same viewing direction, zoomed by how much it grew.
-    const after = this.fit();
-    const offset = this.camera.position.clone().sub(this.controls.target).multiplyScalar(after.scale / before.scale);
-    this.moveCamera(after.target.clone().add(offset), after.target);
-    this.emit({ kind: "radius", value: this.state.radius });
+    this.glide = null;
+    this.radiusTo(value);
+    this.emit({ kind: "radius", value: this.state.radius }, false);
   }
 
   clearProbes() {
@@ -188,14 +254,14 @@ export class MathScene {
   setRings(n: number) {
     this.state.rings = n;
     this.buildRings();
-    this.emit({ kind: "rings", value: n });
+    this.emit({ kind: "rings", value: n }, false);
   }
 
   startWalk() {
     this.state.walk.progress = 0;
     this.walked = 0;
     this.walking = true;
-    this.emit({ kind: "walk_start" });
+    this.emit({ kind: "walk_start" }, false);
   }
 
   /** The scene in a few lines of text, for the tutor's prompt. */
@@ -210,13 +276,25 @@ export class MathScene {
       `paddle wheels: ${probes}`,
       `rings: ${s.rings}`,
       `walker: ${(s.walk.progress * 100).toFixed(0)}% round, ${s.walk.laps} laps done`,
+      `your marks on screen: ${this.inks.filter((i) => i.fadeFrom === undefined).map((i) => describeMark(i.mark)).join("; ") || "none"}`,
     ].join("\n");
   }
 
   // ---------- building ----------
 
-  private emit(c: SceneChange) {
-    for (const fn of this.listeners) fn(c);
+  private emit(c: SceneChange, driven: boolean) {
+    for (const fn of this.listeners) fn(c, driven);
+  }
+
+  private radiusTo(value: number) {
+    const [lo, hi] = this.lesson.region.radiusRange;
+    const before = this.fit();
+    this.state.radius = Math.min(hi, Math.max(lo, value));
+    this.rebuildForRadius();
+    // Keep the whole bowl in frame: same viewing direction, zoomed by how much it grew.
+    const after = this.fit();
+    const offset = this.camera.position.clone().sub(this.controls.target).multiplyScalar(after.scale / before.scale);
+    this.moveCamera(after.target.clone().add(offset), after.target);
   }
 
   private curlAt(x: number, y: number) {
@@ -306,6 +384,7 @@ export class MathScene {
       fmax = Math.max(fmax, Math.hypot(...F));
       pts.push({ x, y, F });
     }
+    this.fmax = fmax;
     const inside: number[] = [];
     const outside: number[] = [];
     const R2 = this.state.radius ** 2;
@@ -490,7 +569,261 @@ export class MathScene {
       this.state.probes.push(probe);
       if (this.state.probes.length > MAX_PROBES) this.state.probes.shift();
       this.placeWheels();
-      this.emit({ kind: "probe", ...probe });
+      this.emit({ kind: "probe", ...probe }, false);
+    });
+  }
+
+  // ---------- the tutor's ink ----------
+
+  /** Height of whatever is drawn at (x, y): the bowl where it shows, else the plane. Ink rests on it. */
+  private surface(x: number, y: number) {
+    return this.visible.has("solid") && x * x + y * y <= this.state.radius ** 2 ? this.height(x, y) : 0;
+  }
+
+  private penMaterial(color = C.pen, opacity = 1) {
+    // Drawn over everything, like ink on the screen: a mark is never hidden behind the bowl.
+    return new THREE.MeshBasicMaterial({ color, transparent: true, opacity, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
+  }
+
+  private ink(mark: Mark) {
+    const obj = new THREE.Group();
+    obj.renderOrder = 20;
+    const mats: Ink["mats"] = [];
+    const mat = (color = C.pen, opacity = 1) => {
+      const m = this.penMaterial(color, opacity);
+      mats.push({ mat: m, base: opacity });
+      return m;
+    };
+    let draw = 0.4;
+    let pose: Ink["pose"];
+    let label: HTMLElement | undefined;
+
+    switch (mark.kind) {
+      case "point": {
+        const [x, y] = mark.at;
+        ({ draw, pose } = this.inkPoint(obj, mat, V(x, y, this.surface(x, y) + 0.03)));
+        break;
+      }
+      case "vector": {
+        const [x, y] = mark.at;
+        const F = new THREE.Vector2(this.lesson.field.P(x, y), this.lesson.field.Q(x, y));
+        const m = F.length();
+        // The field lives on the plane, so its arrow is drawn there, under any bowl.
+        const base = V(x, y, 0.03);
+        if (m < this.fmax * 1e-3) {
+          // No arrow to draw where the field vanishes: mark the spot instead.
+          ({ draw, pose } = this.inkPoint(obj, mat, base));
+          break;
+        }
+        // Same cube-root scale as the field's arrows, but longer, so it stands out among them.
+        const L = 0.28 + 0.6 * Math.cbrt(m / this.fmax);
+        const tip = V(x + (F.x / m) * L, y + (F.y / m) * L, 0.03);
+        const dot = new THREE.Mesh(new THREE.CircleGeometry(0.045, 24), mat());
+        dot.rotation.x = -Math.PI / 2;
+        dot.position.copy(base);
+        obj.add(dot);
+        ({ draw, pose } = this.inkStroke(obj, mat, [base, tip]));
+        break;
+      }
+      case "arrow": {
+        // Arrows are sketched on the plane, where x and y live, even under the bowl.
+        const pts = [V(...mark.from, 0.03), V(...mark.to, 0.03)];
+        ({ draw, pose } = this.inkStroke(obj, mat, pts));
+        break;
+      }
+      case "trace": {
+        const R = this.state.radius, a = (mark.from * Math.PI) / 180, b = (mark.to * Math.PI) / 180;
+        const n = Math.max(8, Math.ceil(Math.abs(b - a) / 0.05));
+        const pts = Array.from({ length: n + 1 }, (_, i) => {
+          const t = a + ((b - a) * i) / n;
+          return V(R * Math.cos(t), R * Math.sin(t), 0.03);
+        });
+        ({ draw, pose } = this.inkStroke(obj, mat, pts));
+        break;
+      }
+      case "label": {
+        const [x, y, z] = mark.at;
+        label = document.createElement("div");
+        label.className = "note ink";
+        label.textContent = mark.text;
+        label.hidden = true;
+        const o = new CSS2DObject(label);
+        o.position.copy(V(x, y, z ?? this.surface(x, y) + 0.05));
+        o.center.set(0, 1);
+        obj.add(o);
+        draw = 0.3;
+        pose = () => 1;
+        break;
+      }
+      case "wheel": {
+        const [x, y] = mark.at;
+        ({ draw, pose } = this.inkWheel(obj, mat, x, y));
+        break;
+      }
+    }
+
+    obj.traverse((o) => (o.renderOrder = Math.max(o.renderOrder, 20)));
+    obj.visible = false;
+    this.groups.ink.add(obj);
+    const start = Math.max(this.clock, this.inkFree);
+    this.inkFree = start + draw;
+    this.inks.push({ mark, obj, mats, label, start, draw, pose });
+  }
+
+  /** A ring that lands on the spot, then sends out a few slow ripples: "here". */
+  private inkPoint(obj: THREE.Group, mat: (c?: number, o?: number) => THREE.Material, at: THREE.Vector3) {
+    const flat = (m: THREE.Mesh) => {
+      m.rotation.x = -Math.PI / 2;
+      m.position.copy(at);
+      obj.add(m);
+      return m;
+    };
+    const halo = flat(new THREE.Mesh(new THREE.RingGeometry(0.1, 0.175, 64), mat(C.paper, 0.85)));
+    halo.renderOrder = 20;
+    const ring = flat(new THREE.Mesh(new THREE.RingGeometry(0.118, 0.156, 64), mat()));
+    ring.renderOrder = 21;
+    const dot = flat(new THREE.Mesh(new THREE.CircleGeometry(0.032, 24), mat()));
+    dot.renderOrder = 21;
+    const rippleMat = this.penMaterial(C.pen, 0);
+    const ripple = flat(new THREE.Mesh(new THREE.RingGeometry(0.13, 0.145, 64), rippleMat));
+    ripple.renderOrder = 21;
+    const land = 0.45;
+    return {
+      draw: land,
+      pose: (t: number) => {
+        const k = easeOut(clamp01(t / land));
+        const s = 1 + 1.3 * (1 - k);
+        halo.scale.setScalar(s);
+        ring.scale.setScalar(s);
+        dot.scale.setScalar(k);
+        // Three ripples after landing, then still: it should catch the eye, not hold it.
+        const r = (t - land) / 1.3;
+        const alive = r > 0 && r < 3;
+        const f = alive ? r % 1 : 0;
+        ripple.scale.setScalar(1 + 1.6 * easeOut(f));
+        rippleMat.opacity = alive ? 0.55 * (1 - f) * this.inkAlpha : 0;
+        return k;
+      },
+    };
+  }
+
+  /** A pen stroke along the points that draws itself in, tip first, and ends in an arrowhead. */
+  private inkStroke(obj: THREE.Group, mat: (c?: number, o?: number) => THREE.Material, pts: THREE.Vector3[]) {
+    const path = new THREE.CatmullRomCurve3(pts, false, "centripetal");
+    const length = path.getLength();
+    const head = Math.min(0.2, length * 0.4);
+    // The shaft stops where the arrowhead begins, so it doesn't poke through the tip.
+    const shaftEnd = 1 - (head * 0.8) / length;
+    const n = Math.max(2, Math.ceil(length * 30));
+    const shaftPts = Array.from({ length: n + 1 }, (_, i) => path.getPointAt((i / n) * shaftEnd));
+    const shaft = new THREE.CatmullRomCurve3(shaftPts, false, "centripetal");
+    const segs = Math.max(16, Math.ceil(length * 48));
+    const radial = 8;
+    const tubes = [
+      new THREE.Mesh(new THREE.TubeGeometry(shaft, segs, 0.042, radial, false), mat(C.paper, 0.85)),
+      new THREE.Mesh(new THREE.TubeGeometry(shaft, segs, 0.024, radial, false), mat()),
+    ];
+    tubes.forEach((t, i) => (t.renderOrder = 20 + i));
+    obj.add(...tubes);
+
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.024, 12, 8), mat());
+    cap.position.copy(pts[0]!);
+    cap.renderOrder = 21;
+    const tip = new THREE.Mesh(new THREE.SphereGeometry(0.036, 14, 10), mat());
+    tip.renderOrder = 22;
+    const end = path.getPointAt(1);
+    const dir = path.getTangentAt(1).normalize();
+    const up = new THREE.Vector3(0, 1, 0);
+    const cone = (r: number, h: number, m: THREE.Material, order: number) => {
+      const c = new THREE.Mesh(new THREE.ConeGeometry(r, h, 20), m);
+      c.geometry.translate(0, -h / 2, 0); // tip at the origin, so it sits exactly on the end
+      c.position.copy(end);
+      c.quaternion.setFromUnitVectors(up, dir);
+      c.renderOrder = order;
+      return c;
+    };
+    const heads = [cone(head * 0.5, head * 1.25, mat(C.paper, 0.85), 20), cone(head * 0.38, head, mat(), 21)];
+    obj.add(cap, tip, ...heads);
+
+    // Roughly a hand's pace: short strokes are quick, a whole lap of C takes about two seconds.
+    const draw = Math.min(2.2, 0.35 + length * 0.28);
+    return {
+      draw: draw + 0.15,
+      pose: (t: number) => {
+        const p = easeInOut(clamp01(t / draw));
+        const drawn = Math.floor(p * segs) * radial * 6;
+        for (const tube of tubes) tube.geometry.setDrawRange(0, drawn);
+        tip.visible = p < 1;
+        tip.position.copy(shaft.getPointAt(Math.min(1, p)));
+        const pop = easeOut(clamp01((t - draw) / 0.15));
+        for (const h of heads) h.scale.setScalar(Math.max(1e-3, pop));
+        return 1;
+      },
+    };
+  }
+
+  /** The tutor's own paddle wheel: it drops in and spins with the curl, in ink, so it never passes for the learner's. */
+  private inkWheel(obj: THREE.Group, mat: (c?: number, o?: number) => THREE.Material, x: number, y: number) {
+    const m = mat(C.pen, 0.92);
+    const blade = new THREE.BoxGeometry(0.34, 0.03, 0.035);
+    const wheel = new THREE.Group();
+    const marker = new THREE.Mesh(blade, m);
+    marker.scale.x = 0.5;
+    marker.position.x = 0.085;
+    const cross = new THREE.Mesh(blade, m);
+    cross.rotation.y = Math.PI / 2;
+    const back = new THREE.Mesh(blade, m);
+    back.scale.x = 0.5;
+    back.position.x = -0.085;
+    wheel.add(marker, cross, back, new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.12, 10), m));
+    const rest = this.surface(x, y) + 0.05;
+    wheel.position.copy(V(x, y, rest));
+    obj.add(wheel);
+    const omega = this.curlAt(x, y) / 2;
+    const drop = 0.5;
+    return {
+      draw: drop,
+      pose: (t: number, dt: number) => {
+        const k = clamp01(t / drop);
+        // A small drop with a settle, like setting it down.
+        wheel.position.y = rest + 0.5 * (1 - easeOut(k)) ** 2;
+        wheel.rotation.y += omega * dt * 1.2;
+        return Math.min(1, k * 2);
+      },
+    };
+  }
+
+  /** The opacity the ink being posed right now has, for parts that set their own. */
+  private inkAlpha = 1;
+
+  private dropInk(ink: Ink) {
+    ink.obj.removeFromParent();
+    ink.label?.remove();
+    ink.obj.traverse((o) => {
+      if (o instanceof THREE.Mesh) o.geometry.dispose();
+      if (o instanceof CSS2DObject) o.element.remove();
+    });
+    for (const { mat } of ink.mats) mat.dispose();
+  }
+
+  private drawInk(dt: number) {
+    this.inks = this.inks.filter((ink) => {
+      const fade = ink.fadeFrom === undefined ? 1 : 1 - (this.clock - ink.fadeFrom) / FADE_SECONDS;
+      if (fade <= 0) {
+        this.dropInk(ink);
+        return false;
+      }
+      const t = this.clock - ink.start;
+      if (t < 0) return true;
+      ink.obj.visible = true;
+      if (ink.label) {
+        ink.label.hidden = false;
+        ink.label.dataset.fading = ink.fadeFrom === undefined ? "" : "yes";
+      }
+      this.inkAlpha = fade;
+      const alpha = ink.pose(t, dt) * fade;
+      for (const { mat, base } of ink.mats) mat.opacity = base * alpha;
+      return true;
     });
   }
 
@@ -530,7 +863,18 @@ export class MathScene {
   }
 
   private frame(dt: number) {
+    this.clock += dt;
     for (const w of this.wheels) w.obj.rotation.y += w.omega * dt * 1.2;
+
+    if (this.glide) {
+      const g = this.glide;
+      g.t = Math.min(1, g.t + dt / GLIDE_SECONDS);
+      this.radiusTo(g.from + (g.to - g.from) * easeInOut(g.t));
+      if (g.t >= 1) {
+        this.glide = null;
+        this.emit({ kind: "radius", value: this.state.radius }, true);
+      }
+    }
 
     const R = this.state.radius, n = this.cum.length - 1;
     if (this.walking) {
@@ -539,7 +883,7 @@ export class MathScene {
         this.walking = false;
         this.state.walk.laps += 1;
         this.walked = this.circulation;
-        this.emit({ kind: "walk_done", circulation: this.circulation });
+        this.emit({ kind: "walk_done", circulation: this.circulation }, false);
       }
     }
     const i = Math.min(n, Math.floor(this.state.walk.progress * n));
@@ -558,14 +902,22 @@ export class MathScene {
     this.mat.edge.color.set(C.ink);
     this.mat.region.color.set(C.region);
     this.mat.solid.emissive.set(0x000000);
+    this.mat.arrowIn.color.set(C.arrowIn);
+    this.mat.arrowOut.color.set(C.arrowOut);
     this.pulses = this.pulses.filter((p) => (p.t += dt) < 2.4);
     for (const p of this.pulses) {
+      // Two slow breaths in the tutor's pen colour.
       const k = Math.sin((Math.PI * p.t) / 1.2) ** 2;
-      const glow = new THREE.Color(C.walk);
+      const glow = new THREE.Color(C.pen);
       if (p.target === "boundary" || p.target === "rim") this.mat.edge.color.lerp(glow, k);
-      if (p.target === "region") this.mat.region.color.lerp(glow, k * 0.7);
-      if (p.target === "solid") this.mat.solid.emissive.copy(glow.multiplyScalar(0.35 * k));
+      if (p.target === "region") this.mat.region.color.lerp(glow, k * 0.45);
+      if (p.target === "solid") this.mat.solid.emissive.copy(glow.multiplyScalar(0.3 * k));
+      if (p.target === "arrows") {
+        this.mat.arrowIn.color.lerp(glow, k);
+        this.mat.arrowOut.color.lerp(glow, k * 0.6);
+      }
     }
+    this.drawInk(dt);
 
     this.controls.update();
     this.renderer.render(this.scene, this.camera);

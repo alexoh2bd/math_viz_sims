@@ -42,6 +42,17 @@ Routes: `GET /api/chatgpt/login` (`?consent=1` asks again for plan usage after a
 
 Failures throw `ChatGptPlanError` with OpenAI's `code`. On `subscription_sharing_usage_limit_exceeded`, pause and point the learner to chatgpt.com/settings/usage; plan errors never fall back to another billing path on their own.
 
+## The tutor at the board
+
+The tutor points at the scene while it talks. It writes a cue right after the words it illustrates, like `Look at this arrow [[vector 0.8 0]].`:
+
+- The server (`shared/cues.ts`) takes each cue out of the streamed text, checks it against the lesson, and sends it on in its place.
+- The page hands each cue to the voice with the sentence it was written in. The mark appears when playback reaches that spot, or at once when muted.
+- Marks are the tutor's ink, in its own blue. They include rings, the field's arrow at a point, sketched arrows, traces along C, labels and demonstration wheels.
+- The tutor can also highlight things, turn the camera, show or hide layers, and glide the radius.
+- Ink fades when the learner acts or the tutor speaks again.
+- `CUE_GUIDE` lists every cue and is what the tutor is taught. Hands-on tasks remain a tool call (`ask_in_scene`).
+
 ## Teachers and students
 
 - `/`: home. Sign in, then students see the lessons their classes assign (with their progress) and teachers go to the dashboard. A join link is `/?join=CODE`.
