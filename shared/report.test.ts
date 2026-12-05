@@ -1,6 +1,29 @@
 import { describe, expect, it } from "vitest";
-import { cubicSwirl } from "./lessons/cubic-swirl.ts";
+import type { Lesson } from "./lesson.ts";
+import { cubicSwirl as realLesson } from "./lessons/cubic-swirl.ts";
 import { buildReplay, buildReport, GENERIC_WRONG, IDLE_CAP_MS, type LoggedEvent } from "./report.ts";
+
+/** The lesson with its first step asked as a multiple choice, so picked answers can be tested. */
+const cubicSwirl: Lesson = {
+  ...realLesson,
+  steps: [
+    {
+      ...realLesson.steps[0]!,
+      predict: undefined,
+      answer: {
+        kind: "choice",
+        correct: "edge",
+        options: [
+          { id: "centre", label: "Near the centre", feedback: "It barely turns at the centre." },
+          { id: "edge", label: "Near the edge" },
+          { id: "same", label: "The same everywhere", feedback: "Compare the middle with the edge." },
+          { id: "none", label: "They don't spin", feedback: "Watch a wheel near the circle." },
+        ],
+      },
+    },
+    ...realLesson.steps.slice(1),
+  ],
+};
 
 const ana = { id: "ana", name: "Ana", email: "ana@example.com" };
 const ben = { id: "ben", name: "Ben", email: "ben@example.com" };
@@ -120,7 +143,7 @@ describe("buildReplay", () => {
       { kind: "learner", text: "Near the edge", mono: false },
       { kind: "tutor", tone: "right", text: [spin.insight] },
       { kind: "step", index: 1, title: curl.title },
-      { kind: "tutor", text: [curl.prompt] },
+      { kind: "tutor", text: [curl.predict!.prompt] },
       { kind: "learner", text: "x+y", mono: true },
       { kind: "tutor", tone: "wrong", text: [GENERIC_WRONG] },
     ]);
@@ -145,6 +168,23 @@ describe("buildReplay", () => {
       { kind: "learner", text: "(in the scene) Dropped a wheel 0.12 from the centre; it spins at 0.04", mono: false },
       { kind: "learner", text: "6x", mono: true },
       { kind: "tutor", text: ["Try one term at a time."] },
+    ]);
+  });
+});
+
+describe("buildReplay with guesses", () => {
+  it("shows the guess, the step's own prompt after it, and the reveal for that guess on solving", () => {
+    const log = logOf();
+    log.add("ana", "a1", 0, "step_enter", { step: "spin" });
+    log.add("ana", "a1", 5, "guess", { step: "spin", guess: "centre" });
+    log.add("ana", "a1", 30, "step_solved", { step: "spin" });
+    const spin = realLesson.steps[0]!;
+    const [session] = buildReplay(realLesson, log.events);
+    expect(session!.items.slice(2).map(({ at: _, ...item }) => item)).toEqual([
+      { kind: "tutor", text: [spin.predict!.prompt] },
+      { kind: "learner", text: "Near the centre", mono: false },
+      { kind: "tutor", text: [spin.prompt] },
+      { kind: "tutor", tone: "right", text: [spin.predict!.options[0]!.reveal, spin.insight] },
     ]);
   });
 });

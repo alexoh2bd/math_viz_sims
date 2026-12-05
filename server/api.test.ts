@@ -168,23 +168,23 @@ describe("classes", () => {
     const outsider = await signUp("student", "Zed");
     play(ana.user.id, [
       ["step_enter", { step: "spin" }],
-      ["answer", { step: "spin", input: "centre", ok: false, feedback: "barely turns" }],
-      ["answer", { step: "spin", input: "edge", ok: true, feedback: null }],
+      ["guess", { step: "spin", guess: "centre" }],
+      ["ask", { step: "spin", text: "why the edge?" }],
       ["step_solved", { step: "spin" }],
     ]);
     play(outsider.user.id, [["step_enter", { step: "spin" }]]);
 
     const report = (await teacher.get(`/classes/${cls.id}/lessons/cubic-swirl/report`)).body as Report;
     expect(report.students.map((s) => [s.name, s.steps[0]!.status, s.steps[0]!.attempts])).toEqual([
-      ["Ana", "solved", 2],
+      ["Ana", "solved", 0],
       ["Ben", "not_started", 0],
     ]);
-    expect(report.steps[0]).toMatchObject({ reached: 1, solved: 1, wrong: 1 });
+    expect(report.steps[0]).toMatchObject({ reached: 1, solved: 1, wrong: 0 });
 
     const replay = await teacher.get(`/classes/${cls.id}/lessons/cubic-swirl/students/${ana.user.id}/replay`);
     const sessions = replay.body.sessions as ReplaySession[];
     expect(sessions).toHaveLength(1);
-    expect(sessions[0]!.items.filter((i) => i.kind === "learner").map((i) => i.text)).toEqual(["Near the centre", "Near the edge"]);
+    expect(sessions[0]!.items.filter((i) => i.kind === "learner").map((i) => i.text)).toEqual(["Near the centre", "why the edge?"]);
 
     // Someone outside the class can't be replayed through it.
     expect((await teacher.get(`/classes/${cls.id}/lessons/cubic-swirl/students/${outsider.user.id}/replay`)).status).toBe(404);

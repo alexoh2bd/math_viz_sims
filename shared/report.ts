@@ -238,6 +238,8 @@ export type ReplaySession = { id: string; startedAt: string; items: ReplayItem[]
  */
 export function buildReplay(lesson: Lesson, events: LoggedEvent[]): ReplaySession[] {
   const sessions = new Map<string, ReplaySession>();
+  /** Each session's guesses, by step id, for the reveal once the step is solved. */
+  const guesses = new Map<string, Map<string, string>>();
   for (const e of [...events].sort((a, b) => a.seq - b.seq)) {
     let session = sessions.get(e.sessionId);
     if (!session) {
@@ -253,8 +255,23 @@ export function buildReplay(lesson: Lesson, events: LoggedEvent[]): ReplaySessio
     switch (e.kind) {
       case "step_enter":
         add({ kind: "step", at: e.at, index, title: step.title });
+        // A step with a guess opens on the guess; its own prompt follows once the guess is in.
+        add({ kind: "tutor", at: e.at, text: [step.predict?.prompt ?? step.prompt] });
+        break;
+      case "guess": {
+        const option = step.predict?.options.find((o) => o.id === str(p, "guess"));
+        if (!option) break;
+        if (!guesses.has(e.sessionId)) guesses.set(e.sessionId, new Map());
+        guesses.get(e.sessionId)!.set(step.id, option.id);
+        add({ kind: "learner", at: e.at, text: option.label, mono: false });
         add({ kind: "tutor", at: e.at, text: [step.prompt] });
         break;
+      }
+      case "reflect": {
+        const text = str(p, "text");
+        if (text) add({ kind: "learner", at: e.at, text, mono: false });
+        break;
+      }
       case "answer": {
         add({ kind: "learner", at: e.at, ...shownInput(step, str(p, "input") ?? "") });
         // When the tutor model answered a wrong answer, its words come in the "tutor" event that follows.
@@ -282,9 +299,12 @@ export function buildReplay(lesson: Lesson, events: LoggedEvent[]): ReplaySessio
         if (hint) add({ kind: "tutor", at: e.at, tone: "hint", text: [hint] });
         break;
       }
-      case "step_solved":
-        add({ kind: "tutor", at: e.at, tone: "right", text: [step.insight] });
+      case "step_solved": {
+        const guessed = step.predict?.options.find((o) => o.id === guesses.get(e.sessionId)?.get(step.id));
+        add({ kind: "tutor", at: e.at, tone: "right", text: [...(guessed ? [guessed.reveal] : []), step.insight] });
+        if (index === lesson.steps.length - 1) add({ kind: "tutor", at: e.at, text: [lesson.reflect.prompt] });
         break;
+      }
     }
   }
   return [...sessions.values()];

@@ -11,6 +11,7 @@ import { startSession } from "./log.ts";
 import { Mic, type MicState } from "./mic.ts";
 import { MathScene } from "./scene.ts";
 import { setTex } from "./tex.ts";
+import { Sounds } from "./sounds.ts";
 import { askTutor, type ChatLine } from "./tutor.ts";
 import { Voice } from "./voice.ts";
 import { Waveform } from "./waveform.ts";
@@ -49,6 +50,20 @@ let tries = 0;
  * likely the answer to the tutor's own smaller question, so the tutor judges it.
  */
 let lastWords: "lesson" | "tutor" = "lesson";
+/** The guesses made before steps, by step id. */
+const guesses = new Map<string, string>();
+/**
+ * The end of the lesson: asked to explain it in their own words ("reflect"),
+ * the tutor replying to that ("replying"), then the recap shown ("done").
+ */
+let closing: "reflect" | "replying" | "done" | null = null;
+const sounds = new Sounds(() => voice.muted);
+
+/** The current step's guess, while it is still to be made. */
+function guessing() {
+  const step = lesson.steps[current]!;
+  return step.predict && !guesses.has(step.id) && !solved.has(step.id) ? step.predict : null;
+}
 
 $("title").textContent = lesson.title;
 $("topic").textContent = lesson.topic;
@@ -74,8 +89,8 @@ const TAGS: Record<Tone, [string, IconNode]> = {
   wrong: ["Not quite", RotateCcw],
   right: ["Correct", Check],
 };
-/** What the voice says before the message; the hint label is only visual. */
-const SPOKEN_TAG: Record<Tone, string> = { hint: "", wrong: "Not quite.", right: "Correct." };
+/** How the tag reads to the tutor model, in the conversation it sees. */
+const TAG_FOR_TUTOR: Record<Tone, string> = { hint: "Hint:", wrong: "Not quite.", right: "Correct." };
 
 /** The conversation as the tutor model sees it. */
 const history: ChatLine[] = [];
@@ -97,8 +112,8 @@ function tutorMessage(tone?: Tone) {
 
 /**
  * A written tutor line from the lesson itself (prompts, hints, feedback,
- * insights). `spoken` replaces what the voice says, for text that is better
- * read than heard.
+ * insights). The voice never reads it out: it says only `spoken`, a few words
+ * that react or steer, and nothing if there is none.
  */
 function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string } = {}) {
   const { tone } = opts;
@@ -109,10 +124,9 @@ function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string
     setTex(p, t);
     body.append(p);
   }
-  const tag = tone ? SPOKEN_TAG[tone] : "";
   lastWords = "lesson";
-  history.push({ role: "tutor", text: [tag, ...lines].filter(Boolean).join(" ") });
-  voice.say([tag, opts.spoken ?? lines.join(" ")].filter(Boolean).join(" "), speaker);
+  history.push({ role: "tutor", text: [tone ? TAG_FOR_TUTOR[tone] : "", ...lines].filter(Boolean).join(" ") });
+  if (opts.spoken) voice.say(opts.spoken, speaker);
 }
 
 function learnerSays(text: string, mono: boolean, spoken = false) {
@@ -153,7 +167,7 @@ function stopTutor() {
  * goes with: each action rides in the sentence it was written in, and a task
  * appears once the tutor has finished speaking. Its marks from before fade first.
  */
-async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" | "fidgeting"; fallback?: string } = {}) {
+async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" | "fidgeting"; fallback?: string; reflecting?: boolean } = {}) {
   stopTutor();
   const turn = new AbortController();
   tutorTurn = turn;
@@ -163,27 +177,38 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
   body.append(p);
   scene.fadeInk();
   let text = "";
-  /** The reply as the tutor wrote it, cues included, for the tutor to see again next turn. */
-  let written = "";
+  let said = "";
+  /** Both parts as the tutor wrote them, cues included, for the tutor to see again next turn. */
+  const raw = { say: "", write: "" };
   const sentences = new SentenceSplitter<() => void>((s, cues) => voice.say(s, speaker, cues.map((c) => ({ at: c.at, run: c.item }))));
   const actions: SceneAction[] = [];
   const { ok } = await askTutor(
-    { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, notTheAnswer: opts.notTheAnswer, tries, nudge: opts.nudge, provider: tutorModel() },
     {
+      lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history,
+      notTheAnswer: opts.notTheAnswer, tries, nudge: opts.nudge, provider: tutorModel(),
+      predicting: Boolean(guessing()), reflecting: opts.reflecting,
+    },
+    {
+      say: (t) => {
+        if (turn.signal.aborted) return;
+        said += t;
+        raw.say += t;
+        lastWords = "tutor";
+        sentences.push(t);
+      },
       text: (t) => {
         if (turn.signal.aborted) return;
         text += t;
-        written += t;
+        raw.write += t;
         lastWords = "tutor";
         p.classList.remove("typing");
         setTex(p, text);
-        sentences.push(t);
         scrollDown();
       },
-      action: (a, cue) => {
+      action: (a, cue, channel) => {
         if (turn.signal.aborted) return;
         actions.push(a);
-        written += `[[${cue}]]`;
+        raw[channel] += `[[${cue}]]`;
         sentences.cue(() => run([a]));
       },
       task: (t) => {
@@ -196,14 +221,19 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
   if (tutorTurn === turn) tutorTurn = null;
   // The last words, and anything cued after them.
   if (!turn.signal.aborted) sentences.flush();
-  if (!text.trim()) {
+  let written = [raw.say.trim() && `SAY: ${raw.say.trim()}`, raw.write.trim() && `WRITE: ${raw.write.trim()}`].filter(Boolean).join("\n");
+  if (!text.trim() && said.trim()) {
+    // Only spoken: the chat still needs it, for anyone with the sound off.
+    text = said.trim();
+    p.classList.remove("typing");
+    setTex(p, text);
+  } else if (!text.trim()) {
     // Nothing came back (no connection, no key, or interrupted before a word): fall back to the lesson's own words.
     // Speaking up unprompted has nothing to fall back to: better silence than a canned line.
     text = turn.signal.aborted || opts.nudge ? "" : (opts.fallback ?? "I couldn't answer just now. Try a hint, or ask me again.");
     p.classList.remove("typing");
     if (text) {
       setTex(p, text);
-      voice.say(text, speaker);
     } else {
       p.closest(".msg")?.remove();
       ({ lastSpeaker, tutorAvatar } = before);
@@ -211,7 +241,7 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
     written = text;
   }
   if (written) history.push({ role: "tutor", text: written });
-  log("tutor", { step: lesson.steps[current]!.id, reply: text, actions, nudge: opts.nudge ?? null, provider: tutorModel(), ok });
+  log("tutor", { step: lesson.steps[current]!.id, reply: text, said, actions, nudge: opts.nudge ?? null, provider: tutorModel(), ok });
 }
 
 function stepDivider(i: number, step: Step) {
@@ -256,17 +286,31 @@ function enterStep(i: number) {
   taskTools.clear();
   scene.clearMarks();
   scene.setLayers(step.layers);
-  setProbes(step.tools.includes("probe"));
   run(step.onEnter);
 
   stopTutor();
   stepDivider(i, step);
   history.push({ role: "tutor", text: `Step ${i + 1}: ${step.title}` });
-  tutorSays(step.prompt, { spoken: step.intro });
+  // A guess comes first, before the tools that would answer it.
+  const predict = guessing();
+  if (predict) tutorSays(predict.prompt, { spoken: predict.say });
+  else tutorSays(step.prompt, { spoken: step.intro });
+  setProbes(!predict && step.tools.includes("probe"));
   renderComposer(step);
   renderTools(step);
   renderProgress();
   log("step_enter", { step: step.id });
+}
+
+/** The learner's guess before the step: never right or wrong; the step itself will answer it. */
+function guess(step: Step, option: string) {
+  guesses.set(step.id, option);
+  log("guess", { step: step.id, guess: option });
+  sounds.tick();
+  tutorSays(step.prompt, { spoken: step.intro });
+  setProbes(step.tools.includes("probe"));
+  renderComposer(step);
+  renderTools(step);
 }
 
 // ---------- composer ----------
@@ -280,21 +324,47 @@ let basePlaceholder = "";
 
 function renderComposer(step: Step) {
   const done = solved.has(step.id);
+  const ending = done && (closing === "reflect" || closing === "replying");
+  const predict = guessing();
   const a = step.answer;
   const chips = $("chips");
   chips.replaceChildren();
-  $("nextRow").hidden = !done;
+  $("nextRow").hidden = !done || ending;
   reply.value = "";
   basePlaceholder =
-    done ? "Ask anything about this step"
+    ending ? "Explain it in your own words"
+    : done ? "Ask anything about this step"
+    : predict ? "Make a guess, or ask a question"
     : a.kind === "expression" ? "Type the formula, or ask a question"
     : a.kind === "number" ? "Type a number, or ask a question"
     : a.kind === "choice" ? "Pick an answer, or ask a question"
     : "Ask a question";
   reply.placeholder = basePlaceholder;
   updateHintButton(step);
+  if (ending) {
+    if (closing === "reflect") {
+      const skip = el("button", "chip", "Skip");
+      skip.type = "button";
+      skip.addEventListener("click", finishLesson);
+      chips.append(skip);
+    }
+    reply.focus();
+    return;
+  }
   if (done) {
     renderNext();
+    return;
+  }
+  if (predict) {
+    for (const o of predict.options) {
+      const b = el("button", "chip", o.label);
+      b.type = "button";
+      b.addEventListener("click", () => {
+        learnerSays(o.label, false);
+        guess(step, o.id);
+      });
+      chips.append(b);
+    }
     return;
   }
 
@@ -319,14 +389,35 @@ compose.addEventListener("submit", (e) => {
   const step = lesson.steps[current]!;
   const text = reply.value.trim();
   if (!text) return;
+  const spoken = compose.dataset.spoken !== undefined;
+  delete compose.dataset.spoken;
+  reply.value = "";
+  if (closing === "reflect") {
+    learnerSays(text, false, spoken);
+    log("reflect", { text });
+    closing = "replying";
+    renderComposer(step);
+    void askTheTutor({ reflecting: true }).then(finishLesson);
+    return;
+  }
+  const predict = guessing();
+  if (predict) {
+    // "I think near the edge" is as much a guess as the chip; anything else is for the tutor.
+    learnerSays(text, false, spoken);
+    const option = typedChoice(predict.options, text);
+    if (option) guess(step, option);
+    else {
+      log("ask", { step: step.id, text });
+      void askTheTutor();
+    }
+    return;
+  }
   const kind = step.answer.kind;
   const answerable = !solved.has(step.id) && (kind === "expression" || kind === "number");
   const r = answerable ? readAnswer(step, text) : null;
   // "I think it's near the edge" picks that option as surely as the chip does.
-  const option = !solved.has(step.id) && step.answer.kind === "choice" ? typedChoice(step.answer, text) : null;
-  learnerSays(text, Boolean(r && !r.unreadable), compose.dataset.spoken !== undefined);
-  delete compose.dataset.spoken;
-  reply.value = "";
+  const option = !solved.has(step.id) && step.answer.kind === "choice" ? typedChoice(step.answer.options, text) : null;
+  learnerSays(text, Boolean(r && !r.unreadable), spoken);
   if (option) {
     pick(step, option);
     return;
@@ -379,30 +470,69 @@ function judge(step: Step, input: string, r: CheckResult) {
   tries += 1;
   const byTutor = !r.feedback || tries >= STUCK_AFTER;
   log("answer", { step: step.id, input, ok: false, feedback: r.feedback ?? null, reply: byTutor ? "tutor" : "feedback" });
+  sounds.wrong();
   if (byTutor) void askTheTutor({ notTheAnswer: { counted: true, note: r.feedback }, fallback: r.feedback ?? "Not quite. Try again, or ask for a hint." });
-  else tutorSays(r.feedback!, { tone: "wrong" });
+  else tutorSays(r.feedback!, { tone: "wrong", spoken: r.say });
   delete compose.dataset.shake;
   void compose.offsetWidth; // restart the animation
   compose.dataset.shake = "";
 }
 
+/** How long the scene has to show why an answer is right before the words come. */
+const REVEAL_PAUSE_MS = 700;
+
+/**
+ * The right-answer moment: a chime and the scene answering at once, the words a
+ * beat later (the reveal for their guess, then the insight), and after the last
+ * step, the closing question.
+ */
 function markSolved(step: Step) {
   if (solved.has(step.id)) return;
   solved.add(step.id);
-  const last = current === lesson.steps.length - 1;
-  const lines = [step.insight];
-  if (last) lines.push(lesson.outro);
   setTask(null);
-  tutorSays(lines, { tone: "right" });
-  run(step.onSolved);
   log("step_solved", { step: step.id, hints: hintsShown.get(step.id) ?? 0 });
-  renderComposer(step);
+  voice.stop();
+  stopTutor();
+  sounds.right();
+  run(step.onSolved);
   renderTools(step);
-  renderProgress();
+  hintBtn.disabled = true;
+  const at = current;
+  window.setTimeout(() => {
+    if (current !== at) return;
+    const guessed = step.predict?.options.find((o) => o.id === guesses.get(step.id));
+    // "Correct" is for an answer given; a step done in the scene speaks for itself.
+    const tone = step.answer.kind === "scene" ? undefined : "right";
+    tutorSays([...(guessed ? [guessed.reveal] : []), step.insight], { tone, spoken: step.say });
+    if (current === lesson.steps.length - 1) {
+      closing = "reflect";
+      tutorSays(lesson.reflect.prompt, { spoken: lesson.reflect.say });
+    }
+    renderComposer(step);
+  }, REVEAL_PAUSE_MS);
+}
+
+/** The end: the whole problem answered, and what the learner can now do. */
+function finishLesson() {
+  if (closing === "done") return;
+  closing = "done";
+  const { body } = tutorMessage();
+  const outro = el("p");
+  setTex(outro, lesson.outro);
+  const list = el("ul", "recap");
+  for (const line of lesson.recap) {
+    const li = el("li");
+    setTex(li, line);
+    list.append(li);
+  }
+  body.append(outro, el("p", "recap-title", "What you can do now"), list);
+  scrollDown();
+  log("lesson_done", {});
+  renderComposer(lesson.steps[current]!);
 }
 
 function updateHintButton(step: Step) {
-  hintBtn.disabled = (hintsShown.get(step.id) ?? 0) >= step.hints.length || solved.has(step.id);
+  hintBtn.disabled = (hintsShown.get(step.id) ?? 0) >= step.hints.length || solved.has(step.id) || Boolean(guessing());
 }
 
 hintBtn.addEventListener("click", () => {
@@ -473,7 +603,8 @@ function renderTools(step: Step) {
     box.append(b);
   }
   const extras: HTMLElement[] = [];
-  const tools = new Set<Tool>([...step.tools, ...taskTools]);
+  // The tools that would answer the guess come out once it is made.
+  const tools = new Set<Tool>(guessing() ? [] : [...step.tools, ...taskTools]);
   if (tools.has("probe")) {
     const wheels = toolButton("Paddle wheels", Fan, { pressed: true });
     wheels.dataset.tip = "Click the plane to drop one";
@@ -516,9 +647,11 @@ function slider(label: string, ic: IconNode, min: number, max: number, step: num
 
 scene.onChange((c, driven) => {
   const step = lesson.steps[current]!;
-  if (step.answer.kind === "scene" && !solved.has(step.id)) {
-    const r = checkAnswer(step.answer, "", scene.state);
-    if (r.ok) markSolved(step);
+  if (step.answer.kind === "scene" && !solved.has(step.id) && checkAnswer(step.answer, "", scene.state).ok) {
+    // A beat to watch what they just did (the wheel spin up, the walker arrive) before the lesson answers.
+    window.setTimeout(() => {
+      if (lesson.steps[current] === step) markSolved(step);
+    }, SCENE_SETTLE_MS);
   }
   if (driven) {
     // The lesson or the tutor moved the radius: the slider follows.
@@ -531,6 +664,9 @@ scene.onChange((c, driven) => {
   scene.fadeInk();
   watchTask(c);
 });
+
+/** How long a scene answer shows before the step is marked solved. */
+const SCENE_SETTLE_MS = 1200;
 
 // ---------- hands-on tasks from the tutor ----------
 
@@ -595,6 +731,7 @@ function finishTask(c: SceneChange) {
   const did = t && checkTask(t, c);
   if (!t || !did) return;
   task = null;
+  sounds.tick();
   taskCard.dataset.done = "";
   taskTimer = window.setTimeout(leaveTaskCard, 1200);
   log("task_done", { step: lesson.steps[current]!.id, task: t, did });
@@ -639,7 +776,7 @@ requestAnimationFrame(updateReadouts);
 
 const voiceBtn = $<HTMLButtonElement>("voice");
 function renderVoiceButton() {
-  const label = voice.muted ? "Turn voice on" : "Mute voice";
+  const label = voice.muted ? "Turn sound on" : "Mute sound";
   voiceBtn.replaceChildren(icon(voice.muted ? VolumeOff : Volume2));
   voiceBtn.setAttribute("aria-label", label);
   voiceBtn.setAttribute("aria-pressed", String(!voice.muted));

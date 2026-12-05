@@ -44,7 +44,13 @@ Failures throw `ChatGptPlanError` with OpenAI's `code`. On `subscription_sharing
 
 ## The tutor at the board
 
-The tutor points at the scene while it talks. It writes a cue right after the words it illustrates, like `Look at this arrow [[vector 0.8 0]].`:
+The tutor talks and writes at once, like a teacher at the board. Each reply has a `SAY:` part and a `WRITE:` part (`shared/reply.ts`):
+
+- The voice speaks only SAY: a few words that react and steer ("That's half of it."). It never reads the chat out.
+- The chat shows WRITE: the explanation and the question, complete without the voice.
+- The lesson's own lines follow the same rule. Each step, guess and known mistake has a short `say`/`intro` for the voice.
+
+The tutor also points at the scene while it talks. It writes a cue right after the words it illustrates, like `Look at this arrow [[vector 0.8 0]].`:
 
 - The server (`shared/cues.ts`) takes each cue out of the streamed text, checks it against the lesson, and sends it on in its place.
 - The page hands each cue to the voice with the sentence it was written in. The mark appears when playback reaches that spot, or at once when muted.
@@ -52,6 +58,12 @@ The tutor points at the scene while it talks. It writes a cue right after the wo
 - The tutor can also highlight things, turn the camera, show or hide layers, and glide the radius.
 - Ink fades when the learner acts or the tutor speaks again.
 - `CUE_GUIDE` lists every cue and is what the tutor is taught. Hands-on tasks remain a tool call (`ask_in_scene`).
+
+## Guess, then see
+
+A step can open with a guess (`predict` in the lesson). The tools that would answer it stay hidden until the guess is made, and a guess is never marked wrong. Once the step is solved, the reveal for that guess sits beside the insight.
+
+The right-answer moment comes in order: a chime (`client/src/sounds.ts`, made in code) and the scene's change together, then the words a beat later. The lesson ends with an own-words question and a recap of what the learner can now do. One button mutes the voice and the sounds.
 
 ## Teachers and students
 

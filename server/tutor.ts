@@ -1,4 +1,5 @@
 import { CUE_GUIDE, type CuePiece, CueStream, parseCue } from "../shared/cues.ts";
+import { type Channel, ReplyStream } from "../shared/reply.ts";
 import type { Answer, Lesson, NotTheAnswer, SceneAction } from "../shared/lesson.ts";
 import { lessons } from "../shared/lessons/index.ts";
 import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
@@ -32,14 +33,21 @@ export type TutorRequest = {
   /** Wrong answers so far on this step. */
   tries?: number;
   nudge?: Nudge;
+  /** The learner is making the step's guess before starting it. */
+  predicting?: boolean;
+  /** The lesson is over and the learner has just explained it in their own words. */
+  reflecting?: boolean;
   provider: Provider;
 };
 
 /** One line of the streamed reply (newline-delimited JSON). */
 export type TutorEvent =
+  /** Written, for the chat. */
   | { type: "text"; text: string }
-  /** A scene cue the tutor wrote at this point in the text; `cue` is how it was written. */
-  | { type: "action"; action: SceneAction; cue: string }
+  /** Said aloud: a few words that react and steer. */
+  | { type: "say"; text: string }
+  /** A scene cue the tutor wrote at this point in what it said (or wrote); `cue` is how it was written. */
+  | { type: "action"; action: SceneAction; cue: string; channel: Channel }
   | { type: "task"; task: SceneTask }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -97,22 +105,33 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
   let taskSet = false;
   let wrote = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const cues = new CueStream();
-    const pass = (pieces: CuePiece[]) => {
+    const reply = new ReplyStream();
+    const cues: Record<Channel, CueStream> = { say: new CueStream(), write: new CueStream() };
+    let channel: Channel = "write";
+    const pass = (from: Channel, pieces: CuePiece[]) => {
       for (const piece of pieces) {
         if ("text" in piece) {
           wrote = true;
-          send({ type: "text", text: piece.text });
+          send({ type: from === "say" ? "say" : "text", text: piece.text });
           continue;
         }
         const action = parseCue(lesson, piece.cue);
         // A cue that doesn't read is left out; the words around it still stand.
         if (typeof action === "string") console.warn(`tutor cue [[${piece.cue}]] refused: ${action}`);
-        else send({ type: "action", action, cue: piece.cue });
+        else send({ type: "action", action, cue: piece.cue, channel: from });
       }
     };
-    const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => pass(cues.push(t)) });
-    pass(cues.flush());
+    const take = (parts: { channel: Channel; text: string }[]) => {
+      for (const part of parts) {
+        // Moving on to the other part finishes the one before.
+        if (part.channel !== channel) pass(channel, cues[channel].flush());
+        channel = part.channel;
+        pass(channel, cues[channel].push(part.text));
+      }
+    };
+    const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => take(reply.push(t)) });
+    take(reply.flush());
+    pass(channel, cues[channel].flush());
     if (!toolCalls.length) return;
     messages.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
     for (const call of toolCalls) {
@@ -222,14 +241,17 @@ export function systemPrompt(lesson: Lesson, req: TutorRequest): string {
   const solvedNow = req.solved.includes(step.id);
   const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- none");
   return `You are the tutor in an interactive maths lesson. The learner sees this chat beside a 3D scene they can rotate and use.
+Who you are teaching: ${lesson.audience}. Treat them as capable: brisk and warm, never babyish. Explain new notation in plain words the first time it comes up.
+
+How you reply: you talk and write at once, like a teacher at the board. Every reply has two parts, in this order, each on its own line:
+SAY: what you say aloud. A few words, at most about twelve, that react and steer: "Nice, that's half of it." "Hmm, look at the sign again." "Watch this wheel [[wheel 0.9 0]]." Never explain here, never read out maths, and never repeat what you write.
+WRITE: what appears in the chat: the explanation and the question, in one to three short sentences. It must make sense on its own, without the voice. Maths as inline TeX between single dollar signs, like $3x^2$. No markdown: no asterisks, lists, headings or bold.
 
 How to teach:
 - Be Socratic: one short question or nudge at a time, so the learner does the thinking. Build on what they just said.
 - Never give the answer to the current step, or anything that gives it away, even if asked directly. Offer a smaller question instead.
 - Praise only what is right. A reply that doesn't answer your question (a typo, "yes", "ok", "idk", a guess at something else) is not progress: ask again more simply, or offer a smaller step. Never answer your own question for them.
 - When they push back ("just tell me", "this is boring"), acknowledge it in a few words and make the next step smaller and quicker. Don't hand over the working.
-- One to three short sentences. Warm, calm, plain words. Your replies are also read aloud.
-- Write maths as inline TeX between single dollar signs, like $3x^2$. No markdown: no asterisks, lists, headings or bold.
 - Prefer doing to telling. When the learner could see something for themselves, set one small hands-on task with ask_in_scene and say what to notice. The lesson tells you when they have done it, in a line starting "(In the scene)".
 - Teach at the board: when you mention something in the scene, mark it as you say it (see "Pointing at the scene").
 - Stay inside the current step. Don't teach, ask about or work through later steps; the lesson moves on once this step's answer is in. When the learner has it, tell them to ${HOW_TO_ANSWER[step.answer.kind]}.
@@ -237,10 +259,10 @@ How to teach:
 - Trust the scene over the learner's report. If they say they did something the scene below doesn't show, tell them kindly it hasn't happened yet and how to do it.
 - A task waiting in the scene stays until it is done: build on it, never contradict it.
 - Stay on this lesson; steer back gently from anything else.
-- Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then say one short sentence offering one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
+- Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then offer one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
 
 Pointing at the scene:
-Write a cue in double square brackets right after the words it illustrates. The learner never sees or hears the cue; the mark appears in the scene as your voice reaches that spot, so "this arrow [[vector 0.8 0]]" lands on "this arrow".
+Put a cue in double square brackets in your SAY line, right after the words it illustrates. The learner never sees or hears the cue; the mark appears in the scene as your voice reaches that spot, so "this arrow [[vector 0.8 0]]" lands on "this arrow".
 ${CUE_GUIDE.map(([use, what]) => `- ${use}: ${what}`).join("\n")}
 How to use them:
 - Mark what you are talking about, and only that: usually one cue, at most three in a reply.
@@ -249,7 +271,12 @@ How to use them:
 - Your marks fade when the learner acts and when you reply again; mark something again to refer back to it.
 - A mark never gives the answer away: don't label the thing they are asked to find.
 - Marks are you showing. When the learner could find it out by doing it, set a task with ask_in_scene instead.
-For example: "Look at the field right here [[vector 0.8 0]]. Which way would it push you if you stood on the circle?" or "Walk with me from here [[trace 0 90]]: is the field helping you along, or fighting you?"
+For example:
+SAY: Look at this one [[vector 0.8 0]].
+WRITE: That's the field at the point marked. Which way would it push you if you stood there?
+Or:
+SAY: Walk with me from here [[trace 0 90]].
+WRITE: Follow $C$ counterclockwise from the $x$-axis. Is the field helping you along, or fighting you?
 
 Lesson: ${lesson.title}
 Problem: ${lesson.problem}
@@ -269,9 +296,20 @@ Hints the lesson offers, gentle to strong:
 ${list(step.hints)}
 The insight to land once they get it: ${step.insight}
 Steps solved so far: ${req.solved.length ? req.solved.join(", ") : "none"}
-${aboutTheAnswer(req.notTheAnswer)}${stuck(req.tries ?? 0)}
+${aboutTheAnswer(req.notTheAnswer)}${stuck(req.tries ?? 0)}${guessing(lesson, req)}${closing(lesson, req)}
 The scene right now:
 ${req.scene}`;
+}
+
+function guessing(lesson: Lesson, req: TutorRequest) {
+  const predict = lesson.steps[req.step]!.predict;
+  if (!req.predicting || !predict) return "";
+  return `\nRight now the learner is making a guess before starting this step. They were asked: ${predict.prompt} The options: ${predict.options.map((o) => `"${o.label}"`).join(", ")}. A guess can't be wrong, and you never say which is right: if they ask, help them reason about it briefly, then ask them to pick one of the options under the chat.\n`;
+}
+
+function closing(lesson: Lesson, req: TutorRequest) {
+  if (!req.reflecting) return "";
+  return `\nThe lesson is finished, and you asked the learner to explain in their own words: ${lesson.reflect.prompt} Their last message is their explanation. WRITE two or three sentences: what they got right, and at most one gap filled in or one slip fixed. Ask nothing more.\n`;
 }
 
 function aboutTheAnswer(n: NotTheAnswer | undefined) {
@@ -315,7 +353,7 @@ function parseRequest(body: unknown): TutorRequest | string {
   const provider = (b.provider as Provider | undefined) ?? "openrouter";
   const notTheAnswer = readNotTheAnswer(b.notTheAnswer);
   if (typeof notTheAnswer === "string") return notTheAnswer;
-  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, notTheAnswer, tries, nudge, provider };
+  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, notTheAnswer, tries, nudge, provider, predicting: b.predicting === true, reflecting: b.reflecting === true };
 }
 
 function readNotTheAnswer(v: unknown): NotTheAnswer | undefined | string {

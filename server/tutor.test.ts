@@ -32,24 +32,33 @@ async function events(res: Response): Promise<TutorEvent[]> {
 const replyText = (es: TutorEvent[]) => es.flatMap((e) => (e.type === "text" ? [e.text] : [])).join("");
 
 describe("tutor", () => {
-  test("streams the reply, with each scene cue passed on in its place in the text", async () => {
+  test("streams what the tutor says and what it writes apart, each cue in its place in what is said", async () => {
     const { fetchFn, sent } = fakeOpenRouter([
       [
-        { content: "Look at the rim [[high" },
-        { content: "light rim]]. What does the field do out here [[point 1 0]]?" },
+        { content: "SAY: Look at the rim [[high" },
+        { content: "light rim]]. And out here [[point 1 0]].\nWRI" },
+        { content: "TE: What does the field do at the rim, compared with the centre?" },
       ],
     ]);
     const res = await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn());
     expect(res.headers.get("content-type")).toBe("application/x-ndjson");
     const es = await events(res);
-    expect(replyText(es)).toBe("Look at the rim. What does the field do out here?");
-    // Each action arrives right after the words it goes with.
-    const order = es.flatMap((e) => (e.type === "text" ? [e.text] : e.type === "action" ? [`<${e.cue}>`] : []));
-    expect(order.join("")).toBe("Look at the rim<highlight rim>. What does the field do out here<point 1 0>?");
-    expect(es).toContainEqual({ type: "action", action: { type: "highlight", target: "rim" }, cue: "highlight rim" });
-    expect(es).toContainEqual({ type: "action", action: { type: "mark", mark: { kind: "point", at: [1, 0] } }, cue: "point 1 0" });
+    expect(replyText(es)).toBe("What does the field do at the rim, compared with the centre?");
+    // Each action arrives right after the spoken words it goes with.
+    const said = es.flatMap((e) => (e.type === "say" ? [e.text] : e.type === "action" ? [`<${e.cue}>`] : []));
+    expect(said.join("")).toBe("Look at the rim<highlight rim>. And out here<point 1 0>.");
+    expect(es).toContainEqual({ type: "action", action: { type: "highlight", target: "rim" }, cue: "highlight rim", channel: "say" });
+    expect(es).toContainEqual({ type: "action", action: { type: "mark", mark: { kind: "point", at: [1, 0] } }, cue: "point 1 0", channel: "say" });
     expect(es.at(-1)).toEqual({ type: "done" });
     expect(sent).toHaveLength(1);
+  });
+
+  test("a reply without SAY and WRITE is all written", async () => {
+    const { fetchFn } = fakeOpenRouter([[{ content: "Look at the rim [[highlight rim]]." }]]);
+    const es = await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn()));
+    expect(replyText(es)).toBe("Look at the rim.");
+    expect(es.some((e) => e.type === "say")).toBe(false);
+    expect(es).toContainEqual({ type: "action", action: { type: "highlight", target: "rim" }, cue: "highlight rim", channel: "write" });
   });
 
   test("a cue that doesn't read is left out, and the words around it still stand", async () => {
@@ -169,7 +178,7 @@ describe("the tutor's instructions", () => {
   });
 
   test("point the learner to where this step's answer goes", () => {
-    expect(systemPrompt(cubicSwirl, turn({ step: 0, solved: [] }))).toContain("tell them to pick it from the options under the chat");
+    expect(systemPrompt(cubicSwirl, turn({ step: 0, solved: [] }))).toContain("tell them to do it in the scene");
     expect(systemPrompt(cubicSwirl, turn())).toContain("tell them to type it in");
   });
 });

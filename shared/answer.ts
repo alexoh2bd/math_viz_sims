@@ -63,7 +63,7 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
     case "choice": {
       if (input === answer.correct) return { ok: true };
       const opt = answer.options.find((o) => o.id === input);
-      return { ok: false, feedback: opt?.feedback };
+      return { ok: false, feedback: opt?.feedback, say: opt?.say };
     }
     case "expression": {
       if (!input.trim()) return { ok: false };
@@ -75,7 +75,7 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
       }
       if (sameExpression(input, answer.target, answer.vars)) return { ok: true };
       const m = answer.misconceptions?.find((mc) => sameExpression(input, mc.expr, answer.vars));
-      return { ok: false, feedback: m?.feedback };
+      return { ok: false, feedback: m?.feedback, say: m?.say };
     }
     case "number": {
       if (!input.trim()) return { ok: false };
@@ -83,14 +83,13 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
       if (v === null) return { ok: false, unreadable: true, feedback: "I need a number here, like 2.5 or 3pi/4." };
       if (close(v, answer.target, answer.tolerance)) return { ok: true };
       const m = answer.misconceptions?.find((mc) => close(v, mc.value, answer.tolerance));
-      return { ok: false, feedback: m?.feedback };
+      return { ok: false, feedback: m?.feedback, say: m?.say };
     }
     case "scene":
       return answer.check(state);
   }
 }
 
-type ChoiceAnswer = Extract<Answer, { kind: "choice" }>;
 
 /** Lower case, letters and digits only, one spelling of centre: what's left to compare. */
 const plainWords = (s: string) =>
@@ -100,10 +99,10 @@ const plainWords = (s: string) =>
  * The option a typed message picks, like "near the edge" or "I think it's near
  * the edge", or null when it names none or several, asks a question, or says "not".
  */
-export function typedChoice(answer: ChoiceAnswer, text: string): string | null {
+export function typedChoice(options: { id: string; label: string }[], text: string): string | null {
   if (text.trim().endsWith("?")) return null;
   const said = plainWords(text);
-  const named = answer.options.filter((o) => said.includes(plainWords(o.label)));
+  const named = options.filter((o) => said.includes(plainWords(o.label)));
   if (named.length !== 1) return null;
   const rest = said.replace(plainWords(named[0]!.label), " ");
   if (/ (not|no|never|isnt|arent|dont|doesnt|wont|cant) /.test(rest)) return null;

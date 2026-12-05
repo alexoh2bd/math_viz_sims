@@ -1,4 +1,5 @@
 import type { NotTheAnswer, SceneAction } from "../../shared/lesson.ts";
+import type { Channel } from "../../shared/reply.ts";
 import type { SceneTask } from "../../shared/tasks.ts";
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
@@ -15,17 +16,27 @@ export type TutorTurn = {
   tries?: number;
   /** Set when the tutor speaks up unprompted instead of replying. */
   nudge?: "idle" | "fidgeting";
+  /** The learner is making the step's guess before starting it. */
+  predicting?: boolean;
+  /** The lesson is over and the learner has just explained it in their own words. */
+  reflecting?: boolean;
   provider: "openrouter" | "chatgpt";
 };
 
 /**
- * Asks the tutor for one reply. Text arrives in pieces as it is written, with
- * each scene action in its place between them (and `cue`, how the tutor wrote
- * it); a task arrives once the tutor has set one.
+ * Asks the tutor for one reply, in two parts: what it says aloud (`say`) and
+ * what it writes in the chat (`text`). Both arrive in pieces as they are
+ * written, with each scene action in its place (`cue` is how the tutor wrote
+ * it, `channel` which part it was in); a task arrives once the tutor has set one.
  */
 export async function askTutor(
   turn: TutorTurn,
-  on: { text: (t: string) => void; action: (a: SceneAction, cue: string) => void; task: (t: SceneTask) => void },
+  on: {
+    say: (t: string) => void;
+    text: (t: string) => void;
+    action: (a: SceneAction, cue: string, channel: Channel) => void;
+    task: (t: SceneTask) => void;
+  },
   signal?: AbortSignal,
 ): Promise<{ ok: boolean }> {
   let res: Response;
@@ -47,9 +58,10 @@ export async function askTutor(
       const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
       if (!line.trim()) continue;
-      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction; cue?: string; task?: SceneTask };
+      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction; cue?: string; channel?: Channel; task?: SceneTask };
       if (e.type === "text" && e.text) on.text(e.text);
-      else if (e.type === "action" && e.action) on.action(e.action, e.cue ?? "");
+      else if (e.type === "say" && e.text) on.say(e.text);
+      else if (e.type === "action" && e.action) on.action(e.action, e.cue ?? "", e.channel ?? "say");
       else if (e.type === "task" && e.task) on.task(e.task);
       else if (e.type === "error") ok = false;
     }

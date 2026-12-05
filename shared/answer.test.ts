@@ -51,9 +51,20 @@ describe("number answers", () => {
 });
 
 describe("choice and scene answers", () => {
-  it("gives the option's own feedback", () => {
-    expect(checkAnswer(step("spin"), "centre", state).feedback).toMatch(/barely turns/);
-    expect(checkAnswer(step("spin"), "edge", state).ok).toBe(true);
+  it("gives the option's own feedback, and what the voice says with it", () => {
+    const choice: Answer = {
+      kind: "choice",
+      correct: "edge",
+      options: [{ id: "centre", label: "Near the centre", feedback: "It barely turns there.", say: "Look closer." }, { id: "edge", label: "Near the edge" }],
+    };
+    expect(checkAnswer(choice, "centre", state)).toEqual({ ok: false, feedback: "It barely turns there.", say: "Look closer." });
+    expect(checkAnswer(choice, "edge", state).ok).toBe(true);
+  });
+
+  it("solves the first step once there's a wheel near the centre and one near the edge", () => {
+    const wheel = (x: number) => ({ x, y: 0, curl: 3 * x * x });
+    expect(checkAnswer(step("spin"), "", { ...state, probes: [wheel(0.1)] }).ok).toBe(false);
+    expect(checkAnswer(step("spin"), "", { ...state, probes: [wheel(0.1), wheel(0.9)] }).ok).toBe(true);
   });
 
   it("solves the walk step after one lap", () => {
@@ -63,8 +74,8 @@ describe("choice and scene answers", () => {
 });
 
 describe("an option typed instead of picked", () => {
-  const spin = step("spin") as Extract<Answer, { kind: "choice" }>;
-  const typed = (text: string) => typedChoice(spin, text);
+  const options = cubicSwirl.steps.find((s) => s.id === "spin")!.predict!.options;
+  const typed = (text: string) => typedChoice(options, text);
 
   it("counts when the message names exactly one option", () => {
     expect(typed("near the edge")).toBe("edge");

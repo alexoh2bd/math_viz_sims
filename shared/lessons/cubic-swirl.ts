@@ -4,8 +4,20 @@ export const cubicSwirl: Lesson = {
   id: "cubic-swirl",
   title: "Circulation of a cubic swirl",
   topic: "Green's theorem",
-  intro: "We're going to find how hard this swirling field pushes you around the unit circle.",
+  audience:
+    "a talented high-school student: confident with single-variable calculus, but partial derivatives, vector fields and double integrals are probably new",
+  intro: "Here's a swirl. Let's see how hard it pushes you round.",
+  reflect: {
+    prompt: "Before you go: in your own words, why did the volume under the bowl give the same number as walking round the circle?",
+    say: "One last thing, in your own words.",
+  },
   outro: "That's the whole problem: $\\oint_C -y^3\\,dx + x^3\\,dy = \\tfrac{3\\pi}{2}$.",
+  recap: [
+    "Read how a field twists from paddle wheels, and compute it as the curl $\\partial Q/\\partial x - \\partial P/\\partial y$.",
+    "Swap a circulation round a loop for a volume over the region inside, with Green's theorem.",
+    "Add up a round region in rings: a ring at radius $r$ has area $2\\pi r\\,dr$.",
+    "Predict how an answer scales before working it out.",
+  ],
   problem:
     "Find the circulation of $\\mathbf F = (-y^3,\\ x^3)$ counter-clockwise around the unit circle $C$: $\\oint_C -y^3\\,dx + x^3\\,dy$.",
   field: {
@@ -20,42 +32,61 @@ export const cubicSwirl: Lesson = {
     {
       id: "spin",
       title: "Where does it spin?",
-      intro: "Let's start with feel, not formulas: drop a few paddle wheels and watch how they turn.",
-      prompt:
-        "Click inside the circle to drop paddle wheels. Each spins at the rate the field twists right there. Try a few spots: where do they spin fastest?",
+      predict: {
+        prompt:
+          "This field swirls around the centre. Imagine dropping tiny paddle wheels into it: each one turns as hard as the field twists right there. Where would they spin fastest?",
+        say: "Quick guess first.",
+        options: [
+          { id: "centre", label: "Near the centre", reveal: "You guessed the centre, but it's the other way round: the middle barely turns." },
+          { id: "edge", label: "Near the edge", reveal: "You called it: fastest out at the edge." },
+          { id: "same", label: "The same everywhere", reveal: "Not the same everywhere: the outer wheel spins far faster than the inner one." },
+          { id: "none", label: "They don't spin", reveal: "They do spin, and fastest near the edge." },
+        ],
+      },
+      intro: "Let's test it.",
+      prompt: "Now test your guess. Click inside the circle to drop a wheel near the centre and another near the edge, and compare them.",
       goal: "See that the field twists more strongly away from the centre: the twist (curl) grows with distance.",
       hints: [
-        "Drop one wheel near the middle and one near the edge, then compare them.",
+        "One wheel close to the middle, one close to the circle.",
         "Look at the arrows on either side of a wheel. The bigger the difference between them, the harder the wheel is pushed round.",
       ],
       insight: "The twist is zero at the centre and grows toward the edge. That twist has a name: the curl.",
+      say: "See the difference?",
       layers: ["arrows", "region", "boundary", "wheels"],
       tools: ["probe"],
       onEnter: [{ type: "camera", view: "default" }],
       answer: {
-        kind: "choice",
-        correct: "edge",
-        options: [
-          { id: "centre", label: "Near the centre", feedback: "Drop a wheel right at the centre and watch it: it barely turns." },
-          { id: "edge", label: "Near the edge" },
-          { id: "same", label: "The same everywhere", feedback: "Compare a wheel near the middle with one near the edge." },
-          { id: "none", label: "They don't spin", feedback: "Try a wheel close to the circle and watch it for a few seconds." },
-        ],
+        kind: "scene",
+        check: (s) =>
+          s.probes.some((p) => Math.hypot(p.x, p.y) < 0.35 * s.radius) && s.probes.some((p) => Math.hypot(p.x, p.y) > 0.7 * s.radius)
+            ? { ok: true }
+            : { ok: false },
       },
     },
     {
       id: "curl",
       title: "Measure the twist",
-      intro: "Now let's put a number on that twist.",
+      predict: {
+        prompt: "The wheels spin faster further out. If we drew the twist as a height above each point of the disk, what shape would it make?",
+        say: "Picture it before we compute it.",
+        options: [
+          { id: "flat", label: "Flat", reveal: "Not flat: the twist grows outward, so the surface climbs." },
+          { id: "cone", label: "A cone", reveal: "Close: it climbs outward like a cone, but it curves, because the curl grows like $r^2$, not $r$." },
+          { id: "bowl", label: "A bowl", reveal: "You called it: a bowl." },
+          { id: "dome", label: "A dome", reveal: "Upside down: the twist is smallest in the middle, so it's a bowl, not a dome." },
+        ],
+      },
+      intro: "Now let's get its exact shape.",
       prompt:
-        "The twist at a point is the curl, $\\dfrac{\\partial Q}{\\partial x} - \\dfrac{\\partial P}{\\partial y}$, where $P = -y^3$ and $Q = x^3$. Type the curl as a formula in $x$ and $y$.",
+        "The twist at a point is the curl, $\\dfrac{\\partial Q}{\\partial x} - \\dfrac{\\partial P}{\\partial y}$, where $P = -y^3$ and $Q = x^3$. ($\\partial/\\partial x$ means: differentiate in $x$, holding $y$ fixed.) Type the curl as a formula in $x$ and $y$.",
       goal: "Compute the scalar curl ∂Q/∂x − ∂P/∂y = 3x² + 3y² and connect it to the spin rates seen in the wheels.",
       hints: [
-        "Start with $\\partial Q/\\partial x$: differentiate $x^3$ with respect to $x$.",
+        "Start with $\\partial Q/\\partial x$: differentiate $Q = x^3$ with respect to $x$, as you always would.",
         "$\\partial P/\\partial y$ is $-3y^2$. Subtracting a negative adds it.",
       ],
       insight:
-        "The curl is $3x^2 + 3y^2 = 3r^2$. Drawn as height it makes a bowl: flat in the middle, steep at the rim, just like the wheels.",
+        "The curl is $3x^2 + 3y^2 = 3r^2$, where $r$ is the distance from the centre. Drawn as height it makes a bowl: flat in the middle, steep at the rim, just like the wheels.",
+      say: "And there's the bowl.",
       layers: ["arrows", "region", "boundary", "wheels"],
       tools: ["probe"],
       answer: {
@@ -63,10 +94,10 @@ export const cubicSwirl: Lesson = {
         vars: ["x", "y"],
         target: "3x^2 + 3y^2",
         misconceptions: [
-          { expr: "3x^2 - 3y^2", feedback: "Check the sign: $\\partial P/\\partial y = -3y^2$, and you subtract it." },
-          { expr: "3x^2", feedback: "That's $\\partial Q/\\partial x$. Now subtract $\\partial P/\\partial y$." },
-          { expr: "-3x^2 - 3y^2", feedback: "Right size, wrong sign. The wheels spin counter-clockwise, so the curl should be positive." },
-          { expr: "x^3 + y^3", feedback: "Those are the components, not their derivatives yet." },
+          { expr: "3x^2 - 3y^2", feedback: "Check the sign: $\\partial P/\\partial y = -3y^2$, and you subtract it.", say: "So close. Watch the sign." },
+          { expr: "3x^2", feedback: "That's $\\partial Q/\\partial x$. Now subtract $\\partial P/\\partial y$.", say: "That's half of it." },
+          { expr: "-3x^2 - 3y^2", feedback: "Right size, wrong sign. The wheels spin counter-clockwise, so the curl should be positive.", say: "Flip it." },
+          { expr: "x^3 + y^3", feedback: "Those are the components, not their derivatives yet.", say: "One step short." },
         ],
       },
       onSolved: [
@@ -78,9 +109,20 @@ export const cubicSwirl: Lesson = {
     {
       id: "volume",
       title: "Turn it into a volume",
-      intro: "Here's the trick of Green's theorem: the circulation is a volume.",
+      predict: {
+        prompt:
+          "Here's the trick of Green's theorem: the circulation around $C$ equals the volume under this bowl. Before working it out, roughly how big is that volume?",
+        say: "Ballpark it first.",
+        options: [
+          { id: "under2", label: "Under 2", reveal: "Bigger than that: the bowl is 3 tall at the rim, and most of the disk lies out near the rim." },
+          { id: "2to4", label: "2 to 4", reveal: "A little low: more of the disk lies near the tall rim than near the flat middle." },
+          { id: "4to6", label: "4 to 6", reveal: "Good estimate. It's exactly half the cylinder of height 3 around it." },
+          { id: "over6", label: "Over 6", reveal: "Too high: the whole cylinder around the bowl is only $3\\pi \\approx 9.4$, and the bowl fills half of it." },
+        ],
+      },
+      intro: "Now exactly.",
       prompt:
-        "Green's theorem says the circulation around $C$ equals the volume under this bowl, over the disk: $\\iint_D 3r^2\\,dA$. Slice the solid into rings to see it, then work out the volume.",
+        "The volume under the bowl over the disk $D$ is written $\\iint_D 3r^2\\,dA$: add up height times area over the disk. Slice the solid into rings to see it, then work out the volume.",
       goal: "Set up the double integral in polar form, ∫₀¹ 3r²·2πr dr, and evaluate it to 3π/2.",
       hints: [
         "One ring at radius $r$ and width $dr$ has height $3r^2$ and length $2\\pi r$.",
@@ -88,6 +130,7 @@ export const cubicSwirl: Lesson = {
         "That is $\\int_0^1 6\\pi r^3\\,dr$.",
       ],
       insight: "Volume $= \\int_0^1 3r^2 \\cdot 2\\pi r\\,dr = \\tfrac{3\\pi}{2} \\approx 4.712$.",
+      say: "That's the circulation.",
       layers: ["arrows", "region", "boundary", "solid", "rings"],
       tools: ["rings"],
       onEnter: [{ type: "camera", view: "default" }],
@@ -96,9 +139,9 @@ export const cubicSwirl: Lesson = {
         target: (3 * Math.PI) / 2,
         tolerance: 0.005,
         misconceptions: [
-          { value: 2 * Math.PI, feedback: "Did the area element include the extra $r$? A ring at radius $r$ is $2\\pi r$ long." },
-          { value: Math.PI, feedback: "That's the area of the disk. The bowl's height isn't 1." },
-          { value: 3 * Math.PI, feedback: "Close. Check the power: integrating $r^3$ gives $r^4/4$." },
+          { value: 2 * Math.PI, feedback: "Did the area element include the extra $r$? A ring at radius $r$ is $2\\pi r$ long.", say: "Check the ring's length." },
+          { value: Math.PI, feedback: "That's the area of the disk. The bowl's height isn't 1.", say: "That's just the floor." },
+          { value: 3 * Math.PI, feedback: "Close. Check the power: integrating $r^3$ gives $r^4/4$.", say: "Close. Check the power." },
         ],
       },
       onSolved: [{ type: "readout", name: "volume", on: true }],
@@ -106,12 +149,13 @@ export const cubicSwirl: Lesson = {
     {
       id: "walk",
       title: "Check it the long way",
-      intro: "Let's check it the long way, by walking the circle.",
+      intro: "Let's check it the long way.",
       prompt:
         "Now add up $\\mathbf F \\cdot d\\mathbf r$ directly by walking once around $C$. Press Walk and watch the running total.",
       goal: "See the line integral computed directly agrees with the volume: both are 3π/2.",
       hints: ["Press Walk under the scene and let the walker get all the way round."],
       insight: "The walk gives 4.712 too. Green's theorem turned a hard line integral into an easy volume.",
+      say: "Same number.",
       layers: ["arrows", "region", "boundary", "solid", "walker"],
       tools: ["walk"],
       onEnter: [
@@ -128,7 +172,7 @@ export const cubicSwirl: Lesson = {
     {
       id: "double",
       title: "Double the circle",
-      intro: "Last one: what happens if the circle gets bigger?",
+      intro: "Last one. Predict first.",
       prompt:
         "If the radius of $C$ doubles, how many times larger does the circulation get? Predict first, then drag the radius to check.",
       goal: "Reason that circulation scales as R⁴ (area × R², rim height × R²), so doubling R multiplies it by 16.",
@@ -137,6 +181,7 @@ export const cubicSwirl: Lesson = {
         "The area scales with $R^2$. The curl $3r^2$ at the rim scales with $R^2$ as well.",
       ],
       insight: "The circulation is $\\tfrac{3\\pi}{2}R^4$, so doubling $R$ multiplies it by $2^4 = 16$.",
+      say: "Sixteen times. Watch it grow.",
       layers: ["arrows", "region", "boundary", "solid", "walker"],
       tools: ["radius", "walk"],
       onEnter: [
@@ -148,9 +193,9 @@ export const cubicSwirl: Lesson = {
         target: 16,
         tolerance: 0.01,
         misconceptions: [
-          { value: 4, feedback: "The area grows 4 times, but the bowl also gets taller at the rim." },
-          { value: 2, feedback: "More than that: both the disk and the bowl grow." },
-          { value: 8, feedback: "Area ×4 and rim height ×4. What do those multiply to?" },
+          { value: 4, feedback: "The area grows 4 times, but the bowl also gets taller at the rim.", say: "That's only the floor." },
+          { value: 2, feedback: "More than that: both the disk and the bowl grow.", say: "Bigger than that." },
+          { value: 8, feedback: "Area ×4 and rim height ×4. What do those multiply to?", say: "Nearly. Multiply, don't add." },
         ],
       },
       onSolved: [{ type: "setRadius", value: 2 }, { type: "highlight", target: "solid" }],

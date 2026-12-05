@@ -74,6 +74,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .msg.wrong .body { color: var(--ink); }
 .msg.wrong .tag { color: var(--coral-ink); }
 .msg.right .tag { color: var(--ok); }
+.msg .recap-title { margin-top: 10px; font-weight: 500; }
+.msg .recap { margin: 2px 0 0; padding-left: 18px; }
+.msg .recap li { margin: 2px 0; }
+.msg .recap li::marker { color: var(--muted); }
 /* Three dots while the tutor is thinking. */
 .msg p.typing { width: 30px; height: 1.6em; background: radial-gradient(circle, var(--faint) 2.5px, transparent 3px) 0 50% / 10px 10px repeat-x; animation: typing 1.1s ease-in-out infinite; }
 @keyframes typing { 50% { opacity: 0.35; } }

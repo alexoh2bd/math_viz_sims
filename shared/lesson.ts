@@ -83,6 +83,8 @@ export type NotTheAnswer = { counted: boolean; note?: string };
 export type CheckResult = {
   ok: boolean;
   feedback?: string;
+  /** What the voice says with the feedback: a few words. Without it the voice stays quiet. */
+  say?: string;
   /** The input isn't an answer of the right kind (a question, words, other variables): worth a conversation, not a mark. */
   unreadable?: boolean;
 };
@@ -90,7 +92,7 @@ export type CheckResult = {
 export type Answer =
   | {
       kind: "choice";
-      options: { id: string; label: string; feedback?: string }[];
+      options: { id: string; label: string; feedback?: string; say?: string }[];
       correct: string;
     }
   | {
@@ -98,13 +100,13 @@ export type Answer =
       /** Variables the learner may use. */
       vars: string[];
       target: string;
-      misconceptions?: { expr: string; feedback: string }[];
+      misconceptions?: { expr: string; feedback: string; say?: string }[];
     }
   | {
       kind: "number";
       target: number;
       tolerance: number;
-      misconceptions?: { value: number; feedback: string }[];
+      misconceptions?: { value: number; feedback: string; say?: string }[];
     }
   | {
       kind: "scene";
@@ -112,19 +114,38 @@ export type Answer =
       check: (s: SceneState) => CheckResult;
     };
 
+/**
+ * A guess asked before a step starts, so that what the step shows answers it.
+ * A guess is never marked right or wrong; once the step is solved, the reveal
+ * for the guess made sits beside the insight.
+ */
+export type Prediction = {
+  /** Shown to the learner. Inline TeX between $...$. */
+  prompt: string;
+  /** What the voice says over it: a few words. */
+  say: string;
+  options: { id: string; label: string; reveal: string }[];
+};
+
+// What the voice says is never what the chat shows: the chat explains, the
+// voice reacts and steers in a few words, like a teacher talking at the board.
+
 export type Step = {
   id: string;
   title: string;
   /** Shown to the learner. Inline TeX between $...$. */
   prompt: string;
-  /** What the tutor says aloud on entering the step: one short line; the prompt is there to read. */
+  /** What the voice says over the prompt: a few words. */
   intro: string;
+  predict?: Prediction;
   /** What the learner should understand after this step (for the tutor). */
   goal: string;
   /** Ordered from gentle to strong. Never contains the answer outright. */
   hints: string[];
-  /** Said once the step is solved. */
+  /** Shown once the step is solved. */
   insight: string;
+  /** What the voice says as the step is solved and the scene shows why: a few words. */
+  say: string;
   layers: Layer[];
   tools: Tool[];
   answer: Answer;
@@ -137,10 +158,16 @@ export type Lesson = {
   title: string;
   /** The problem statement. Inline TeX between $...$. */
   problem: string;
-  /** What the tutor says aloud before the problem: one short line. */
+  /** Who the lesson is for, as the tutor should picture them. */
+  audience: string;
+  /** What the voice says before the problem: one short line. */
   intro: string;
-  /** Said after the last step: the whole problem, answered. Inline TeX between $...$. */
+  /** Asked once the last step is solved: the learner explains the big idea in their own words. */
+  reflect: { prompt: string; say: string };
+  /** Shown at the very end: the whole problem, answered. Inline TeX between $...$. */
   outro: string;
+  /** Shown with the outro: what the learner can now do, one line each. */
+  recap: string[];
   /** The subject, shown above the title. */
   topic: string;
   field: Field;
