@@ -1,0 +1,13 @@
+.cgpt { display: flex; align-items: center; gap: 10px; min-height: 28px; font: 400 13px/1 Geist, system-ui, sans-serif; color: #63635e; }
+.cgpt-btn {
+  display: inline-flex; align-items: center; gap: 8px; height: 28px; padding: 0 12px;
+  border: 1px solid rgba(33, 32, 28, 0.14); border-radius: 8px; background: #fff;
+  color: #21201c; font-weight: 500; text-decoration: none;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+.cgpt-btn::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #fa7046; }
+.cgpt-btn:hover { background: #f6f5f3; border-color: rgba(33, 32, 28, 0.24); }
+.cgpt-who { display: inline-flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cgpt-who::before { content: ""; flex: none; width: 6px; height: 6px; border-radius: 50%; background: #fa7046; }
+.cgpt-out { margin-left: auto; padding: 0; border: 0; background: none; color: #63635e; cursor: pointer; }
+.cgpt-out:hover { color: #21201c; }

@@ -1,12 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
+import { createChatGptAuth } from "./chatgpt-auth.ts";
+import { chatgptRoutes } from "./chatgpt-routes.ts";
 import { openDb } from "./db.ts";
 
 const port = Number(process.env.PORT ?? 8811);
 const db = openDb(process.env.DB_PATH ?? "data/sessions.db");
 
 const app = new Hono();
+
+const chatgptAuth = createChatGptAuth({
+  file: process.env.CHATGPT_AUTH_PATH ?? "data/chatgpt-auth.json",
+  appUrl: process.env.APP_URL ?? "http://localhost:5173/",
+});
+app.route("/api/chatgpt", chatgptRoutes(chatgptAuth));
 
 app.get("/api/health", (c) =>
   c.json({ ok: true, anthropicKey: Boolean(process.env.ANTHROPIC_API_KEY) }),

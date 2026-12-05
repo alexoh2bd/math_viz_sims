@@ -2,12 +2,15 @@ import { ArrowRight, ArrowUp, Box, Check, createElement, Eraser, Fan, Footprints
 import { checkAnswer } from "../../shared/answer.ts";
 import type { CheckResult, Readout, SceneAction, Step, View } from "../../shared/lesson.ts";
 import { cubicSwirl } from "../../shared/lessons/cubic-swirl.ts";
+import { mountChatGpt } from "./chatgpt.ts";
 import { startSession } from "./log.ts";
 import { MathScene } from "./scene.ts";
 import { setTex } from "./tex.ts";
 
 const lesson = cubicSwirl;
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+
+mountChatGpt(document.querySelector<HTMLElement>(".chat-head")!);
 const icon = (node: IconNode) => createElement(node, { "aria-hidden": "true" });
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children: (Node | string)[]) {
   const e = document.createElement(tag);
