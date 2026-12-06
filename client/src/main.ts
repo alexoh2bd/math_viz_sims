@@ -1,15 +1,20 @@
-import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Eye, EyeClosed, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
+import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Eye, EyeClosed, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, NotebookPen, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
 import { checkAnswer, typedChoice } from "../../shared/answer.ts";
 import type { CheckResult, Layer, NotTheAnswer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
 import { lessons } from "../../shared/lessons/index.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
+import { learnerTex } from "../../shared/maths.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
-import { checkTask, type SceneTask, TASK_TOOL, type TaskKind } from "../../shared/tasks.ts";
+import { fixed } from "../../shared/numbers.ts";
+import { checkTask, describeChange, type SceneTask, TASK_TOOL, type TaskKind } from "../../shared/tasks.ts";
 import { me, type User } from "./account.ts";
+import { Board } from "./board.ts";
 import { mountModelSwitch } from "./chatgpt.ts";
 import { startSession } from "./log.ts";
+import { type InputMode, MathInput } from "./math-input.ts";
 import { Mic, type MicState } from "./mic.ts";
 import { Mascot } from "./mascot.ts";
+import { Panes } from "./panes.ts";
 import { MathScene } from "./scene.ts";
 import { setTex } from "./tex.ts";
 import { Sounds } from "./sounds.ts";
@@ -37,6 +42,19 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children
 const scene = new MathScene($("stage"), lesson);
 const log = startSession(lesson.id);
 const voice = new Voice();
+
+/** The chat and the board beside the scene: each can be resized or shut. */
+const panes = new Panes(document.querySelector<HTMLElement>(".app")!, { chat: document.querySelector<HTMLElement>(".chat")!, board: $("board") }, $("stage"), {
+  changed: (side, hidden) => log("pane", { side, hidden }),
+});
+/** The learner's board: the problem, what each solved step established, and their working. */
+const board = new Board($("board"), lesson, {
+  wrote: (step, text) => log("board_line", { step, text }),
+  removed: (step, line) => log("board_remove", { step, by: line.by, text: line.text }),
+  hide: () => panes.hide("board"),
+});
+$("boardOpen").append(icon(NotebookPen));
+$("boardOpen").addEventListener("click", () => panes.show("board"));
 
 let current = 0;
 const solved = new Set<string>();
@@ -125,11 +143,14 @@ function tutorSays(text: string | string[], opts: { tone?: Tone; spoken?: string
   if (opts.spoken) voice.say(opts.spoken);
 }
 
-function learnerSays(text: string, mono: boolean, spoken = false) {
+/** What the learner wrote or said, with its maths rendered; the tutor gets it as written. */
+function learnerSays(text: string, spoken = false) {
   voice.stop();
   stopTutor();
   scene.fadeInk();
-  thread.append(el("div", `msg learner${mono ? " mono" : ""}${spoken ? " spoken" : ""}`, text));
+  const bubble = el("div", `msg learner${spoken ? " spoken" : ""}`);
+  setTex(bubble, learnerTex(text));
+  thread.append(bubble);
   history.push({ role: "learner", text });
   scrollDown();
 }
@@ -175,13 +196,15 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
   let said = "";
   /** Both parts as the tutor wrote them, cues included, for the tutor to see again next turn. */
   const raw = { say: "", write: "" };
+  /** What it put on the board. */
+  const notes: string[] = [];
   const sentences = new SentenceSplitter<() => void>((s, cues) => voice.say(s, cues.map((c) => ({ at: c.at, run: c.item }))));
   const actions: SceneAction[] = [];
   const { ok } = await askTutor(
     {
       lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history,
       notTheAnswer: opts.notTheAnswer, tries, nudge: opts.nudge, provider: tutorModel(),
-      predicting: Boolean(guessing()), reflecting: opts.reflecting,
+      predicting: Boolean(guessing()), reflecting: opts.reflecting, board: board.working(),
     },
     {
       say: (t) => {
@@ -200,8 +223,13 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
         raw.write += t;
         lastWords = "tutor";
         p.classList.remove("typing");
-        setTex(p, text);
+        setTex(p, text, { streaming: true });
         scrollDown();
+      },
+      note: (t) => {
+        if (turn.signal.aborted) return;
+        notes.push(t);
+        board.add("tutor", t);
       },
       action: (a, cue, channel) => {
         if (turn.signal.aborted) return;
@@ -219,7 +247,9 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
   if (tutorTurn === turn) tutorTurn = null;
   // The last words, and anything cued after them.
   if (!turn.signal.aborted) sentences.flush();
-  let written = [raw.say.trim() && `SAY: ${raw.say.trim()}`, raw.write.trim() && `WRITE: ${raw.write.trim()}`].filter(Boolean).join("\n");
+  let written = [raw.say.trim() && `SAY: ${raw.say.trim()}`, raw.write.trim() && `WRITE: ${raw.write.trim()}`, ...notes.map((n) => `NOTE: ${n}`)].filter(Boolean).join("\n");
+  // The whole reply is in: a formula the model left unclosed now shows as well as it can.
+  if (text.trim()) setTex(p, text);
   if (!text.trim() && said.trim()) {
     // Only spoken: the chat still needs it, for anyone with the sound off.
     text = said.trim();
@@ -238,7 +268,7 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
     written = text;
   }
   if (written) history.push({ role: "tutor", text: written });
-  log("tutor", { step: lesson.steps[current]!.id, reply: text, said, actions, nudge: opts.nudge ?? null, provider: tutorModel(), ok });
+  log("tutor", { step: lesson.steps[current]!.id, reply: text, said, notes, actions, nudge: opts.nudge ?? null, provider: tutorModel(), ok });
 }
 
 function stepDivider(i: number, step: Step) {
@@ -282,9 +312,11 @@ function enterStep(i: number) {
   taskTools.clear();
   scene.clearMarks();
   scene.setLayers(step.layers);
+  scene.setLabels(step.labels ?? {});
   run(step.onEnter);
 
   stopTutor();
+  board.setStep(i);
   stepDivider(i, step);
   history.push({ role: "tutor", text: `Step ${i + 1}: ${step.title}` });
   // A guess comes first, before the tools that would answer it.
@@ -312,13 +344,31 @@ function guess(step: Step, option: string) {
 // ---------- composer ----------
 
 const compose = $<HTMLFormElement>("compose");
-const reply = $<HTMLInputElement>("reply");
 const sendBtn = $<HTMLButtonElement>("send");
 /** The step is done and the lesson can move on. */
 let canGoOn = false;
 const hintBtn = $<HTMLButtonElement>("hint");
 /** What the empty input says for this step; the mic shows its own state over it. */
 let basePlaceholder = "";
+
+/** Where the learner writes: maths or words (math-input.ts). */
+const reply = new MathInput({
+  label: "Your answer",
+  vars: () => {
+    const a = lesson.steps[current]!.answer;
+    return a.kind === "expression" ? a.vars : [];
+  },
+  submit: () => compose.requestSubmit(),
+  input: () => renderSend(),
+});
+$("field").prepend(reply.root);
+compose.prepend(reply.switchButton);
+
+/** Maths while the step asks for a formula or a number; words otherwise. */
+function inputModeFor(step: Step): InputMode {
+  const a = step.answer;
+  return !solved.has(step.id) && !guessing() && (a.kind === "expression" || a.kind === "number") ? "maths" : "words";
+}
 
 function renderComposer(step: Step) {
   const done = solved.has(step.id);
@@ -328,14 +378,15 @@ function renderComposer(step: Step) {
   const chips = $("chips");
   chips.replaceChildren();
   canGoOn = done && !ending;
-  reply.value = "";
+  reply.clear();
+  reply.setMode(inputModeFor(step));
   basePlaceholder =
-    ending ? "Explain it in your own words"
+    ending ? "In your own words"
     : done ? "Ask about this step"
-    : predict ? "Make a guess, or ask a question"
-    : a.kind === "expression" ? "Type the formula, or ask a question"
-    : a.kind === "number" ? "Type a number, or ask a question"
-    : a.kind === "choice" ? "Pick an answer, or ask a question"
+    : predict ? "Make a guess"
+    : a.kind === "expression" ? "Type the formula"
+    : a.kind === "number" ? "Type a number"
+    : a.kind === "choice" ? "Pick one, or ask"
     : "Ask a question";
   reply.placeholder = basePlaceholder;
   renderSend();
@@ -351,7 +402,7 @@ function renderComposer(step: Step) {
     return;
   }
   if (done) {
-    reply.focus({ preventScroll: true });
+    reply.focus();
     return;
   }
   if (predict) {
@@ -359,7 +410,7 @@ function renderComposer(step: Step) {
       const b = el("button", "chip", o.label);
       b.type = "button";
       b.addEventListener("click", () => {
-        learnerSays(o.label, false);
+        learnerSays(o.label);
         guess(step, o.id);
       });
       chips.append(b);
@@ -374,7 +425,7 @@ function renderComposer(step: Step) {
       b.dataset.option = o.id;
       b.addEventListener("click", () => {
         if (b.dataset.wrong !== undefined) return;
-        learnerSays(o.label, false);
+        learnerSays(o.label);
         pick(step, o.id);
       });
       chips.append(b);
@@ -385,18 +436,25 @@ function renderComposer(step: Step) {
 
 compose.addEventListener("submit", (e) => {
   e.preventDefault();
-  const step = lesson.steps[current]!;
-  const text = reply.value.trim();
+  const text = reply.value;
   if (!text) {
     if (canGoOn) goOn();
     return;
   }
-  const spoken = compose.dataset.spoken !== undefined;
-  delete compose.dataset.spoken;
-  reply.value = "";
+  reply.clear();
   renderSend();
+  send(text, false);
+});
+
+/**
+ * A message from the learner, typed or spoken: an answer, a guess, a choice, or
+ * something for the tutor. Typed maths is plain ("3x^2") or TeX from the maths
+ * field ("$3x^{2}$"); the checker reads both, and the chat shows both rendered.
+ */
+function send(text: string, spoken: boolean) {
+  const step = lesson.steps[current]!;
   if (closing === "reflect") {
-    learnerSays(text, false, spoken);
+    learnerSays(text, spoken);
     log("reflect", { text });
     closing = "replying";
     renderComposer(step);
@@ -406,7 +464,7 @@ compose.addEventListener("submit", (e) => {
   const predict = guessing();
   if (predict) {
     // "I think near the edge" is as much a guess as the chip; anything else is for the tutor.
-    learnerSays(text, false, spoken);
+    learnerSays(text, spoken);
     const option = typedChoice(predict.options, text);
     if (option) guess(step, option);
     else {
@@ -420,7 +478,7 @@ compose.addEventListener("submit", (e) => {
   const r = answerable ? readAnswer(step, text) : null;
   // "I think it's near the edge" picks that option as surely as the chip does.
   const option = !solved.has(step.id) && step.answer.kind === "choice" ? typedChoice(step.answer.options, text) : null;
-  learnerSays(text, Boolean(r && !r.unreadable), spoken);
+  learnerSays(text, spoken);
   if (option) {
     pick(step, option);
     return;
@@ -438,12 +496,12 @@ compose.addEventListener("submit", (e) => {
   }
   log("ask", { step: step.id, text });
   void askTheTutor({ notTheAnswer: { counted: false, note: r.feedback } });
-});
+}
 
 /** Checks typed or spoken text as an answer; "three pi over two" counts as much as "3pi/2". */
 function readAnswer(step: Step, text: string) {
   const r = checkAnswer(step.answer, text, scene.state);
-  if (!r.unreadable) return r;
+  if (!r.unreadable || text.startsWith("$")) return r;
   const spoken = checkAnswer(step.answer, spokenToMath(text), scene.state);
   return spoken.unreadable ? r : spoken;
 }
@@ -504,6 +562,8 @@ function markSolved(step: Step) {
   hintBtn.disabled = true;
   const at = current;
   window.setTimeout(() => {
+    // The result goes on the board with the insight, even if the learner has already moved on.
+    board.solve(step.id);
     if (current !== at) return;
     const guessed = step.predict?.options.find((o) => o.id === guesses.get(step.id));
     // "Correct" is for an answer given; a step done in the scene speaks for itself.
@@ -560,7 +620,7 @@ hintBtn.addEventListener("click", () => {
  * and Enter in an empty box moves on.
  */
 function renderSend() {
-  const go = canGoOn && !reply.value.trim();
+  const go = canGoOn && !reply.value;
   const following = lesson.steps[current + 1];
   if (go) {
     const [label, ic] = following ? ["Next", ArrowRight] : user ? ["Your lessons", ArrowRight] : ["Start over", RotateCcw];
@@ -573,7 +633,6 @@ function renderSend() {
   if (go && following) sendBtn.dataset.tip = following.title;
   else delete sendBtn.dataset.tip;
 }
-reply.addEventListener("input", renderSend);
 
 function goOn() {
   voice.stop();
@@ -623,6 +682,8 @@ function renderTools(step: Step) {
   const extras: HTMLElement[] = [];
   // The tools that would answer the guess come out once it is made.
   const tools = new Set<Tool>(guessing() ? [] : [...step.tools, ...taskTools]);
+  scene.setHandles(tools);
+  radiusSlider = null;
   if (tools.has("probe")) {
     const wheels = toolButton("Paddle wheels", Fan, { pressed: true });
     wheels.dataset.tip = "Click the plane to drop one";
@@ -640,7 +701,8 @@ function renderTools(step: Step) {
   }
   if (tools.has("radius")) {
     const [lo, hi] = lesson.region.radiusRange;
-    extras.push(slider("Radius", Ruler, lo, hi, 0.05, scene.state.radius, (v) => scene.setRadius(v), (v) => v.toFixed(2)));
+    radiusSlider = slider("Radius", Ruler, lo, hi, 0.05, scene.state.radius, (v) => scene.setRadius(v), (v) => fixed(v, 2));
+    extras.push(radiusSlider);
   }
   if (tools.has("walk")) {
     const walk = toolButton(scene.state.walk.laps ? "Walk again" : "Walk round C", Footprints, { cls: "go" });
@@ -649,6 +711,9 @@ function renderTools(step: Step) {
   }
   if (extras.length) box.append(el("span", "sep"), ...extras);
 }
+
+/** The Radius slider while it is out, so it follows the knob in the scene. */
+let radiusSlider: (HTMLElement & { follow: (v: number) => void }) | null = null;
 
 function slider(label: string, ic: IconNode, min: number, max: number, step: number, value: number, set: (v: number) => void, fmt: (v: number) => string) {
   const input = el("input");
@@ -659,8 +724,12 @@ function slider(label: string, ic: IconNode, min: number, max: number, step: num
     set(Number(input.value));
     out.textContent = fmt(Number(input.value));
   });
-  input.addEventListener("change", fidget);
-  return el("label", "slider", icon(ic), label, input, out);
+  /** Shows a value set some other way. */
+  const follow = (v: number) => {
+    input.value = String(v);
+    out.textContent = fmt(v);
+  };
+  return Object.assign(el("label", "slider", icon(ic), label, input, out), { follow });
 }
 
 scene.onChange((c, driven) => {
@@ -671,20 +740,60 @@ scene.onChange((c, driven) => {
       if (lesson.steps[current] === step) markSolved(step);
     }, SCENE_SETTLE_MS);
   }
-  if (driven) {
-    // The lesson or the tutor moved the radius: the slider follows.
-    if (c.kind === "radius") renderTools(step);
-    return;
-  }
-  log("scene", c);
+  // However the radius moved (slider, knob, the lesson, the tutor), the slider shows it.
+  if (c.kind === "radius") radiusSlider?.follow(c.value);
+  if (driven) return;
   if (c.kind === "walk_done") renderTools(step);
   // The learner acting is the learner moving on from what the tutor marked.
   scene.fadeInk();
-  watchTask(c);
+  settle(c);
 });
 
 /** How long a scene answer shows before the step is marked solved. */
 const SCENE_SETTLE_MS = 1200;
+/** A drag counts where the learner lets it rest, not every value it passes on the way: this long still. */
+const DRAG_SETTLE_MS = 450;
+
+const settleTimers = new Map<SceneChange["kind"], number>();
+
+/** A learner's change to the scene, once it has come to rest. */
+function settle(c: SceneChange) {
+  const dragged = c.kind === "radius" || c.kind === "rings" || c.kind === "walk_to";
+  clearTimeout(settleTimers.get(c.kind));
+  // A lap finished (or a walk started) says more than the drag of the walker that came before it.
+  if (c.kind === "walk_done" || c.kind === "walk_start") clearTimeout(settleTimers.get("walk_to"));
+  if (!dragged) return settled(c);
+  settleTimers.set(c.kind, window.setTimeout(() => settled(c), DRAG_SETTLE_MS));
+}
+
+/**
+ * Logs a settled change and tells the tutor about it: as the task it finishes,
+ * if there is one, or else in the line of what the learner did in the scene.
+ * Setting a size over and over (the radius, the rings) without settling on one is fidgeting.
+ */
+function settled(c: SceneChange) {
+  log("scene", c);
+  if (!finishTask(c)) tellTutor(c);
+  if (c.kind === "radius" || c.kind === "rings") fidget();
+}
+
+/**
+ * The learner's own moves in the scene since anyone last spoke, as one line in
+ * the conversation the tutor sees. The chat doesn't show it: the learner saw it happen.
+ */
+let sceneLine: { line: ChatLine; moves: string[] } | null = null;
+const MAX_MOVES = 6;
+
+function tellTutor(c: SceneChange) {
+  const did = describeChange(c);
+  if (!did) return;
+  if (!sceneLine || history.at(-1) !== sceneLine.line) {
+    sceneLine = { line: { role: "learner", text: "" }, moves: [] };
+    history.push(sceneLine.line);
+  }
+  sceneLine.moves = [...sceneLine.moves, did].slice(-MAX_MOVES);
+  sceneLine.line.text = `(In the scene) ${sceneLine.moves.join(". ")}.`;
+}
 
 // ---------- hands-on tasks from the tutor ----------
 
@@ -698,12 +807,10 @@ const taskCard = $("task");
 const taskText = el("span", "text");
 taskCard.append(el("span", "ic ic-task", icon(Hand)), el("span", "ic ic-done", icon(Check)), taskText);
 let taskTimer = 0;
-let settleTimer = 0;
 
 function setTask(t: SceneTask | null) {
   task = t;
   clearTimeout(taskTimer);
-  clearTimeout(settleTimer);
   if (!t) {
     if (!taskCard.hidden) leaveTaskCard();
     return;
@@ -733,21 +840,11 @@ function leaveTaskCard() {
   }, 260);
 }
 
-function watchTask(c: SceneChange) {
-  if (!task) return;
-  // A slider counts where the learner lets it rest, not every value it passes on the way.
-  if (c.kind === "radius" || c.kind === "rings") {
-    clearTimeout(settleTimer);
-    settleTimer = window.setTimeout(() => finishTask(c), 450);
-  } else {
-    finishTask(c);
-  }
-}
-
-function finishTask(c: SceneChange) {
+/** Finishes the waiting task if this change does it; returns whether it did. */
+function finishTask(c: SceneChange): boolean {
   const t = task;
   const did = t && checkTask(t, c);
-  if (!t || !did) return;
+  if (!t || !did) return false;
   task = null;
   sounds.tick();
   taskCard.dataset.done = "";
@@ -756,6 +853,7 @@ function finishTask(c: SceneChange) {
   mascot.react("nod");
   learnerDid(did, `Done: "${t.prompt}". ${did}.`);
   void askTheTutor();
+  return true;
 }
 
 // ---------- readouts ----------
@@ -774,10 +872,9 @@ function updateReadouts() {
   const items: [string, string][] = [];
   if (readouts.has("circulation")) {
     const v = walking || !s.walk.laps ? scene.walked : scene.circulation;
-    items.push([walking ? "Walked so far" : "Circulation round C", v.toFixed(3)]);
+    items.push([walking ? "Walked so far" : "Circulation round C", fixed(v, 3)]);
   }
-  if (readouts.has("volume")) items.push(["Volume under the bowl", scene.volume.toFixed(3)]);
-  if (readouts.size && lesson.steps[current]!.tools.includes("radius")) items.push(["Radius", s.radius.toFixed(2)]);
+  if (readouts.has("volume")) items.push([`Volume under ${lesson.surface}`, fixed(scene.volume, 3)]);
   const key = items.map(([k]) => k).join("|");
   if (readoutBox.dataset.key !== key) {
     readoutBox.dataset.key = key;
@@ -831,15 +928,15 @@ const mic = new Mic({
   },
   ending: (p) => wave.setEnding(p),
   text: (t) => {
-    reply.value = t;
-    compose.dataset.spoken = "";
     log("speech", { text: t });
-    compose.requestSubmit();
+    reply.clear();
+    renderSend();
+    send(t, true);
   },
   error: (message) => {
     reply.placeholder = message;
     setTimeout(() => {
-      if (mic.state === "idle" && reply.placeholder === message) reply.placeholder = basePlaceholder;
+      if (mic.state === "idle") reply.placeholder = basePlaceholder;
     }, 2500);
   },
 });
@@ -861,7 +958,7 @@ document.addEventListener("keydown", (e) => {
 const mascot = new Mascot($("mascot"), {
   mood: () =>
     tutorTurn && tutorHeardFrom !== tutorTurn ? "thinking"
-    : mic.state !== "idle" || (document.activeElement === reply && reply.value.trim()) ? "listening"
+    : mic.state !== "idle" || (reply.focused && reply.value) ? "listening"
     : "idle",
   speech: () => voice.speech,
   focus: () => scene.focus(),
@@ -943,7 +1040,10 @@ async function start() {
   const done = lesson.steps.filter((s) => progress.solved?.includes(s.id));
   const resumeAt = lesson.steps.findIndex((s) => !done.includes(s));
   if (done.length && resumeAt > 0) {
-    for (const s of done) solved.add(s.id);
+    for (const s of done) {
+      solved.add(s.id);
+      board.solve(s.id, { quiet: true });
+    }
     tutorSays(["Welcome back. Here's where we are.", lesson.problem], { spoken: "Welcome back. Let's pick up where you left off." });
     enterStep(resumeAt);
   } else {

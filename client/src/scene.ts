@@ -2,7 +2,9 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { circulationAlongCircle, curl, curlVolumeOverDisk } from "../../shared/fieldmath.ts";
-import type { Layer, Lesson, Mark, SceneAction, SceneChange, SceneState, Target, View } from "../../shared/lesson.ts";
+import { type Labelled, type Labels, LABELLED, type Layer, type Lesson, type Mark, type SceneAction, type SceneChange, type SceneState, type Target, type Tool, type View } from "../../shared/lesson.ts";
+import { fixed } from "../../shared/numbers.ts";
+import { setTex } from "./tex.ts";
 
 /** Maths coordinates (x, y, height z) to three.js (x right, y up, -z away). */
 const V = (x: number, y: number, z = 0) => new THREE.Vector3(x, z, -y);
@@ -16,10 +18,14 @@ const C = {
   region: 0xebe6df,
   ink: 0x1c1c1c,
   pos: 0xfa7046,
+  /** Negative curl (clockwise twist): a cool counterpart to the coral. */
+  neg: 0x2f9e8f,
   neu: 0xfdeee6,
   walk: 0xf2b705,
   ringA: 0xfa7046,
   ringB: 0xffb39c,
+  ringNegA: 0x2f9e8f,
+  ringNegB: 0x9fd6cd,
   /** The tutor's pen: everything the tutor draws or lights up, so its marks never read as the lesson's own. */
   pen: 0x2f66e0,
   paper: 0xfffdf9,
@@ -40,6 +46,22 @@ const MAX_PROBES = 8;
 const GLIDE_SECONDS = 0.9;
 const FADE_SECONDS = 0.45;
 
+/**
+ * A wheel's drawn spin, radians per second, for a curl: it turns at half the curl
+ * (sped up a little to read well), capped so a very fast wheel still looks fast
+ * instead of strobing at the frame rate.
+ */
+const MAX_SPIN = 14;
+const spinRate = (curl: number) => Math.sign(curl) * Math.min(MAX_SPIN, Math.abs(curl / 2) * 1.2);
+
+/** Where the radius knob sits on C, and where C's name tag sits: both to the side in the default view, clear of each other and of the walker's start. */
+const KNOB_ANGLE = (-40 * Math.PI) / 180;
+const C_TAG_ANGLE = (150 * Math.PI) / 180;
+/** How close (in pixels) a press has to be to a handle to grab it: a finger needs more room than a mouse. */
+const GRAB_PX = { mouse: 18, touch: 30 };
+/** A handle that has just appeared breathes twice, to say it can be dragged. */
+const BREATHE_SECONDS = 2.2;
+
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
@@ -56,6 +78,15 @@ function describeMark(m: Mark): string {
     case "label": return `label "${m.text}" at ${p(m.at[0], m.at[1])}`;
   }
 }
+
+/** What each name tag is on, for the tutor. */
+const LABELLED_THING: Record<Labelled, string> = { boundary: "the curve C", region: "the region inside C", arrows: "the field's arrows", solid: "the curl surface" };
+
+/** A name tag on a thing in the scene. */
+type Tag = { text: string; el: HTMLElement; obj: CSS2DObject };
+
+/** Something the learner can drag in the scene. */
+type Grab = { kind: "radius" } | { kind: "walker" } | { kind: "wheel"; index: number };
 
 /**
  * One mark of the tutor's ink. It waits for its turn (marks draw one after
@@ -94,14 +125,29 @@ export class MathScene {
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
   private readonly controls: OrbitControls;
-  private readonly groups = {} as Record<Layer | "ground" | "marks" | "ink", THREE.Group>;
+  private readonly groups = {} as Record<Layer | "ground" | "tags" | "handles" | "ink", THREE.Group>;
   private readonly visible = new Set<Layer>();
   private readonly listeners: ((c: SceneChange, driven: boolean) => void)[] = [];
   private readonly cmax: number;
   private cum: Float64Array = new Float64Array(1);
   private probeTool = false;
-  private wheels: { obj: THREE.Object3D; omega: number }[] = [];
+  /** Each paddle wheel, with its spin written under it. */
+  private wheels: { obj: THREE.Object3D; omega: number; tag: CSS2DObject }[] = [];
   private walker: THREE.Mesh;
+  /** The tools whose handles are out in the scene. */
+  private readonly handlesOn = new Set<Tool>();
+  /** When each handle came out, for its breath. */
+  private readonly handleSince = new Map<Tool, number>();
+  private readonly knob = new THREE.Group();
+  private readonly knobArm = new THREE.Group();
+  private readonly knobHalo: THREE.Mesh;
+  private readonly walkerHalo: THREE.Mesh;
+  private readonly knobTag = document.createElement("div");
+  private hover: Grab | null = null;
+  private drag: (Grab & { angle: number; height: number; from: [number, number]; moved: boolean }) | null = null;
+  private readonly tags = new Map<Labelled, Tag>();
+  /** Where the curl surface stands furthest from the floor, for its name tag. */
+  private peak = { x: 0, y: 0, z: 0 };
   private walking = false;
   private camTween: { from: THREE.Vector3; to: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; t: number } | null = null;
   private pulses: { target: Target; t: number }[] = [];
@@ -121,6 +167,8 @@ export class MathScene {
     wall: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.14, depthWrite: false }),
     ringA: new THREE.MeshLambertMaterial({ color: C.ringA, side: THREE.DoubleSide }),
     ringB: new THREE.MeshLambertMaterial({ color: C.ringB, side: THREE.DoubleSide }),
+    ringNegA: new THREE.MeshLambertMaterial({ color: C.ringNegA, side: THREE.DoubleSide }),
+    ringNegB: new THREE.MeshLambertMaterial({ color: C.ringNegB, side: THREE.DoubleSide }),
     wheel: new THREE.MeshLambertMaterial({ color: C.ink }),
     wheelHi: new THREE.MeshLambertMaterial({ color: C.walk }),
   };
@@ -151,16 +199,20 @@ export class MathScene {
     sun.position.set(4, 9, 5);
     this.scene.add(sun);
 
-    for (const name of ["ground", "marks", "arrows", "region", "boundary", "wheels", "solid", "rings", "walker", "ink"] as const) {
+    for (const name of ["ground", "tags", "arrows", "region", "boundary", "wheels", "solid", "rings", "walker", "handles", "ink"] as const) {
       this.groups[name] = new THREE.Group();
       this.scene.add(this.groups[name]);
     }
     this.walker = new THREE.Mesh(new THREE.SphereGeometry(0.09, 20, 14), new THREE.MeshBasicMaterial({ color: C.walk }));
     this.groups.walker.add(this.walker);
+    this.walkerHalo = this.halo(C.walk);
+    this.walker.add(this.walkerHalo);
+    this.knobHalo = this.halo(C.ink);
+    this.buildKnob();
 
     this.buildGround();
     this.rebuildForRadius();
-    this.listenForProbes(canvas);
+    this.listenForPointer(canvas);
 
     new ResizeObserver(() => this.resize(host)).observe(host);
     let last = performance.now();
@@ -190,8 +242,27 @@ export class MathScene {
     this.apply({ type: "camera", view });
   }
 
+  /** Whether a click on the plane drops a paddle wheel. */
   enableProbes(on: boolean) {
     this.probeTool = on;
+  }
+
+  /** Brings out the handles for these tools (see Tool); the others go away. */
+  setHandles(tools: Iterable<Tool>) {
+    const next = new Set(tools);
+    for (const t of next) if (!this.handlesOn.has(t)) this.handleSince.set(t, this.clock);
+    this.handlesOn.clear();
+    for (const t of next) this.handlesOn.add(t);
+    if (this.drag && !this.dragAllowed(this.drag)) this.endDrag();
+  }
+
+  /** The step's name tags: new ones fade in, ones it doesn't have fade out. */
+  setLabels(labels: Labels) {
+    for (const on of [...this.tags.keys()]) if (!labels[on]) this.dropTag(on);
+    for (const on of LABELLED) {
+      const text = labels[on];
+      if (text) this.label(on, text);
+    }
   }
 
   apply(action: SceneAction) {
@@ -204,8 +275,8 @@ export class MathScene {
       case "highlight":
         this.pulses.push({ target: action.target, t: 0 });
         break;
-      case "annotate":
-        this.annotate(action.at, action.text);
+      case "label":
+        this.label(action.on, action.text);
         break;
       case "setRadius": {
         const [lo, hi] = this.lesson.region.radiusRange;
@@ -223,12 +294,8 @@ export class MathScene {
     }
   }
 
-  /** Clears the step's labels and the tutor's ink at once, for a new step. */
+  /** Clears the tutor's ink at once, for a new step. */
   clearMarks() {
-    for (const c of [...this.groups.marks.children]) {
-      c.removeFromParent();
-      if (c instanceof CSS2DObject) c.element.remove();
-    }
     for (const ink of this.inks) this.dropInk(ink);
     this.inks = [];
     this.inkFree = 0;
@@ -244,10 +311,10 @@ export class MathScene {
     this.inkFree = Math.min(this.inkFree, this.clock);
   }
 
-  /** The learner dragging the radius. */
-  setRadius(value: number) {
+  /** The learner setting the radius (the slider, or the knob with `refit` off until they let go). */
+  setRadius(value: number, opts: { refit?: boolean } = {}) {
     this.glide = null;
-    this.radiusTo(value);
+    this.radiusTo(value, opts.refit ?? true);
     this.emit({ kind: "radius", value: this.state.radius }, false);
   }
 
@@ -263,6 +330,7 @@ export class MathScene {
   }
 
   startWalk() {
+    if (this.drag?.kind === "walker") this.endDrag();
     this.state.walk.progress = 0;
     this.walked = 0;
     this.walking = true;
@@ -273,14 +341,22 @@ export class MathScene {
   describe(): string {
     const s = this.state;
     const probes = s.probes.length
-      ? s.probes.map((p) => `(${p.x.toFixed(2)}, ${p.y.toFixed(2)}) spin ${p.curl.toFixed(2)}`).join("; ")
+      ? s.probes.map((p) => `(${fixed(p.x, 2)}, ${fixed(p.y, 2)}) spin ${fixed(p.curl, 2)}`).join("; ")
       : "none";
+    const labels = [...this.tags].filter(([on]) => this.visible.has(on)).map(([on, t]) => `${LABELLED_THING[on]} "${t.text}"`);
+    const handles = [
+      this.handlesOn.has("radius") && "the knob on C (the radius)",
+      this.handlesOn.has("walk") && this.visible.has("walker") && "the walker along C",
+      this.handlesOn.has("probe") && s.probes.length > 0 && "the paddle wheels",
+    ].filter(Boolean);
     return [
-      `radius of C: ${s.radius.toFixed(2)}`,
+      `radius of C: ${fixed(s.radius, 2)}`,
       `visible: ${[...this.visible].join(", ")}`,
+      `name tags: ${labels.join("; ") || "none"}`,
+      `the learner can drag: ${handles.join(", ") || "nothing"}`,
       `paddle wheels: ${probes}`,
       `rings: ${s.rings}`,
-      `walker: ${(s.walk.progress * 100).toFixed(0)}% round, ${s.walk.laps} laps done`,
+      `walker: ${(s.walk.progress * 100).toFixed(0)}% round (running total ${fixed(this.walked, 3)}), ${s.walk.laps} laps done`,
       `your marks on screen: ${this.inks.filter((i) => i.fadeFrom === undefined).map((i) => describeMark(i.mark)).join("; ") || "none"}`,
     ].join("\n");
   }
@@ -291,12 +367,16 @@ export class MathScene {
     for (const fn of this.listeners) fn(c, driven);
   }
 
-  private radiusTo(value: number) {
+  private radiusTo(value: number, refit = true) {
     const [lo, hi] = this.lesson.region.radiusRange;
     const before = this.fit();
     this.state.radius = Math.min(hi, Math.max(lo, value));
     this.rebuildForRadius();
-    // Keep the whole bowl in frame: same viewing direction, zoomed by how much it grew.
+    if (refit) this.refit(before);
+  }
+
+  /** Keeps the whole surface in frame after the radius changed from where `before` was fitted: same viewing direction, zoomed by how much it grew. */
+  private refit(before: { scale: number }) {
     const after = this.fit();
     const offset = this.camera.position.clone().sub(this.controls.target).multiplyScalar(after.scale / before.scale);
     this.moveCamera(after.target.clone().add(offset), after.target);
@@ -321,9 +401,10 @@ export class MathScene {
     return m;
   }
 
+  /** Coral for counterclockwise twist, teal for clockwise, paler the weaker it is. */
   private tint(c: number) {
     const t = Math.min(1, Math.abs(c) / this.cmax);
-    return new THREE.Color(C.neu).lerp(new THREE.Color(C.pos), Math.pow(t, 0.6));
+    return new THREE.Color(C.neu).lerp(new THREE.Color(c < 0 ? C.neg : C.pos), Math.pow(t, 0.6));
   }
 
   private static clear(g: THREE.Group) {
@@ -484,9 +565,25 @@ export class MathScene {
     wall.setIndex(wi);
     wall.computeVertexNormals();
     g.add(new THREE.Mesh(wall, this.mat.wall));
+
+    // Where the surface stands furthest from the floor: its name tag goes there. Ties go to the first spot, out at the rim to the front right.
+    this.peak = { x: 0, y: 0, z: 0 };
+    for (let k = 0; k < 12; k++) for (const f of [1, 0.75, 0.5, 0.25, 0]) {
+      const t = ((-35 + 30 * k) * Math.PI) / 180, x = f * R * Math.cos(t), y = f * R * Math.sin(t), z = this.height(x, y);
+      if (Math.abs(z) > Math.abs(this.peak.z) + 1e-9) this.peak = { x, y, z };
+    }
+    // The height axis, so heights read as heights.
+    const zTop = Math.max(0.5, Math.abs(this.peak.z)) + 0.45;
+    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints([V(0, 0, 0), V(0, 0, zTop)]), new THREE.LineBasicMaterial({ color: C.axis })));
+    const z = document.createElement("div");
+    z.className = "axis-label";
+    z.textContent = "z";
+    const zTag = new CSS2DObject(z);
+    zTag.position.copy(V(0, 0, zTop + 0.2));
+    g.add(zTag);
   }
 
-  /** Concentric shells whose heights are the mean curl round each ring. */
+  /** Concentric shells whose heights are the mean curl round each ring; a ring with negative mean curl hangs below the plane. */
   private buildRings() {
     const g = this.groups.rings;
     MathScene.clear(g);
@@ -495,9 +592,10 @@ export class MathScene {
       const r0 = (R * i) / n + (i ? gap : 0), r1 = (R * (i + 1)) / n - gap, rm = (r0 + r1) / 2;
       let mean = 0;
       for (let k = 0; k < 32; k++) mean += this.height(rm * Math.cos((k * Math.PI) / 16), rm * Math.sin((k * Math.PI) / 16)) / 32;
-      const h = Math.max(mean, 0.004);
+      // Never quite flat, so a ring with no net twist still shows as a thin disc.
+      const h = Math.abs(mean) < 0.004 ? 0.004 : mean;
       const profile = [new THREE.Vector2(r0, 0), new THREE.Vector2(r1, 0), new THREE.Vector2(r1, h), new THREE.Vector2(r0, h), new THREE.Vector2(r0, 0)];
-      const mat = i % 2 ? this.mat.ringB : this.mat.ringA;
+      const mat = h < 0 ? (i % 2 ? this.mat.ringNegB : this.mat.ringNegA) : i % 2 ? this.mat.ringB : this.mat.ringA;
       g.add(new THREE.Mesh(new THREE.LatheGeometry(profile, 64, RING_CUT.start, Math.PI * 2 - RING_CUT.width), mat));
       // Cap both cut faces so the wedge shows each ring's cross-section: a staircase under the bowl.
       for (const phi of [RING_CUT.start, RING_CUT.start + Math.PI * 2 - RING_CUT.width]) {
@@ -528,11 +626,26 @@ export class MathScene {
       back.scale.x = 0.5;
       back.position.x = -0.085;
       w.add(hi, cross, back, new THREE.Mesh(hub, this.mat.wheel));
-      const onSolid = this.visible.has("solid") && p.x * p.x + p.y * p.y <= this.state.radius ** 2;
-      w.position.copy(V(p.x, p.y, (onSolid ? this.height(p.x, p.y) : 0) + 0.05));
-      g.add(w);
-      this.wheels.push({ obj: w, omega: p.curl / 2 });
+      const el = document.createElement("div");
+      el.className = "name-tag handle-tag";
+      const tag = new CSS2DObject(el);
+      tag.center.set(0.5, -1.2);
+      // The tag is the group's own child, not the wheel's, so it leaves the page when the group is cleared.
+      g.add(w, tag);
+      this.wheels.push({ obj: w, omega: 0, tag });
+      this.poseWheel(this.wheels.length - 1);
     }
+  }
+
+  /** Moves wheel i to its probe and writes its spin under it. */
+  private poseWheel(i: number) {
+    const p = this.state.probes[i]!, w = this.wheels[i]!;
+    const onSolid = this.visible.has("solid") && p.x * p.x + p.y * p.y <= this.state.radius ** 2;
+    w.obj.position.copy(V(p.x, p.y, (onSolid ? this.height(p.x, p.y) : 0) + 0.05));
+    w.omega = spinRate(p.curl);
+    w.tag.position.copy(w.obj.position);
+    w.tag.visible = this.visible.has("wheels");
+    w.tag.element.textContent = `spin ${fixed(p.curl, 2)}`;
   }
 
   private applyVisibility() {
@@ -547,34 +660,274 @@ export class MathScene {
     this.placeWheels();
   }
 
-  private annotate(at: [number, number, number], text: string) {
+  // ---------- name tags ----------
+
+  private label(on: Labelled, text: string) {
+    if (this.tags.get(on)?.text === text) return;
+    if (this.tags.has(on)) this.dropTag(on);
     const el = document.createElement("div");
-    el.className = "note";
-    el.textContent = text;
-    const o = new CSS2DObject(el);
-    o.position.copy(V(at[0], at[1], at[2]));
-    o.center.set(0, 1);
-    this.groups.marks.add(o);
+    el.className = `name-tag tag-${on}`;
+    setTex(el, text);
+    const obj = new CSS2DObject(el);
+    this.groups.tags.add(obj);
+    this.tags.set(on, { text, el, obj });
+    this.placeTag(on, obj);
   }
 
-  private listenForProbes(canvas: HTMLCanvasElement) {
+  private dropTag(on: Labelled) {
+    const tag = this.tags.get(on);
+    if (!tag) return;
+    this.tags.delete(on);
+    tag.el.dataset.leaving = "";
+    window.setTimeout(() => tag.obj.removeFromParent(), 400);
+  }
+
+  /** Puts a tag by its thing, which may have moved (C grows with the radius). */
+  private placeTag(on: Labelled, obj: CSS2DObject) {
+    const R = this.state.radius, E = this.lesson.extent;
+    obj.visible = this.visible.has(on);
+    switch (on) {
+      case "boundary":
+        obj.position.copy(V((R + 0.24) * Math.cos(C_TAG_ANGLE), (R + 0.24) * Math.sin(C_TAG_ANGLE), 0.05));
+        break;
+      case "region": {
+        const t = (-150 * Math.PI) / 180;
+        obj.position.copy(V(0.55 * R * Math.cos(t), 0.55 * R * Math.sin(t), 0.05));
+        break;
+      }
+      case "arrows":
+        obj.position.copy(V(-0.6 * E, 0.9 * E, 0.05));
+        break;
+      case "solid": {
+        // Above a peak, below a dip.
+        const up = this.peak.z >= 0;
+        obj.position.copy(V(this.peak.x, this.peak.y, this.peak.z + (up ? 0.12 : -0.12)));
+        obj.center.set(0.5, up ? 1 : 0);
+        break;
+      }
+    }
+  }
+
+  // ---------- handles: what the learner drags in the scene ----------
+
+  /**
+   * A flat ring under a handle: it breathes when the handle comes out and swells when the pointer is on it.
+   * It is drawn over everything, so a handle behind the surface still shows where it is.
+   */
+  private halo(color: number) {
+    const m = new THREE.Mesh(
+      new THREE.RingGeometry(0.13, 0.19, 48),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.2, depthTest: false, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    m.rotation.x = -Math.PI / 2;
+    m.renderOrder = 15;
+    return m;
+  }
+
+  /** The knob on C that sets its radius, on a dashed arm from the centre, with the radius beside it. */
+  private buildKnob() {
+    const arm = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0.02, 0), new THREE.Vector3(1, 0.02, 0)]),
+      new THREE.LineDashedMaterial({ color: C.ink, dashSize: 0.07, gapSize: 0.06, transparent: true, opacity: 0.55, depthTest: false }),
+    );
+    arm.computeLineDistances();
+    arm.renderOrder = 14;
+    this.knobArm.add(arm);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.075, 24, 16), new THREE.MeshBasicMaterial({ color: C.ink, depthTest: false, transparent: true }));
+    ball.renderOrder = 16;
+    this.knob.add(ball, this.knobHalo);
+    this.knobTag.className = "name-tag handle-tag";
+    const tag = new CSS2DObject(this.knobTag);
+    tag.center.set(-0.25, -0.2);
+    this.knob.add(tag);
+    this.knobTag.dataset.value = "";
+    this.groups.handles.add(this.knobArm, this.knob);
+  }
+
+  private dragAllowed(g: Grab) {
+    if (g.kind === "radius") return this.handlesOn.has("radius");
+    if (g.kind === "walker") return this.handlesOn.has("walk") && this.visible.has("walker");
+    return this.handlesOn.has("probe") && this.visible.has("wheels") && g.index < this.state.probes.length;
+  }
+
+  /** The handle under a pointer, if one is close enough to grab. */
+  private grabAt(e: PointerEvent, canvas: HTMLCanvasElement): Grab | null {
+    const r = canvas.getBoundingClientRect();
+    const px = e.clientX - r.left, py = e.clientY - r.top;
+    const reach = e.pointerType === "touch" ? GRAB_PX.touch : GRAB_PX.mouse;
+    const candidates: [Grab, THREE.Object3D][] = [
+      [{ kind: "radius" }, this.knob],
+      [{ kind: "walker" }, this.walker],
+      ...this.wheels.map((w, index): [Grab, THREE.Object3D] => [{ kind: "wheel", index }, w.obj]),
+    ];
+    let best: Grab | null = null;
+    let bestD = reach;
+    for (const [g, obj] of candidates) {
+      if (!this.dragAllowed(g)) continue;
+      const p = obj.getWorldPosition(new THREE.Vector3()).project(this.camera);
+      if (p.z > 1) continue;
+      const d = Math.hypot(((p.x + 1) / 2) * r.width - px, ((1 - p.y) / 2) * r.height - py);
+      if (d < bestD) (best = g), (bestD = d);
+    }
+    return best;
+  }
+
+  /** Where a pointer meets the level plane at three.js height h, in maths coordinates. */
+  private onPlane(e: PointerEvent, canvas: HTMLCanvasElement, h: number): { x: number; y: number } | null {
+    const r = canvas.getBoundingClientRect();
     const ray = new THREE.Raycaster();
-    const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
+    const hit = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -h), new THREE.Vector3());
+    return hit ? { x: hit.x, y: -hit.z } : null;
+  }
+
+  private dragFit = { scale: 1 };
+
+  private startDrag(g: Grab) {
+    const height = g.kind === "radius" ? 0 : g.kind === "walker" ? this.walker.position.y : this.wheels[g.index]!.obj.position.y;
+    const at = g.kind === "wheel" ? this.state.probes[g.index]! : { x: 0, y: 0 };
+    this.drag = { ...g, angle: 0, height, from: [at.x, at.y], moved: false };
+    this.controls.enabled = false;
+    if (g.kind === "radius") this.dragFit = this.fit();
+    if (g.kind === "walker") {
+      // Taking hold of the walker stops its walk; from the finish it sets off on a new lap.
+      this.walking = false;
+      if (this.state.walk.progress >= 1) {
+        this.state.walk.progress = 0;
+        this.walked = 0;
+      }
+      const t = 2 * Math.PI * this.state.walk.progress;
+      this.drag.angle = Math.atan2(Math.sin(t), Math.cos(t));
+    }
+  }
+
+  private moveDrag(at: { x: number; y: number }) {
+    const d = this.drag!;
+    d.moved = true;
+    if (d.kind === "radius") {
+      this.setRadius(Math.hypot(at.x, at.y), { refit: false });
+    } else if (d.kind === "walker") {
+      // Follow the pointer round C, forwards or back, from the start to one whole lap.
+      const angle = Math.atan2(at.y, at.x);
+      const turn = Math.atan2(Math.sin(angle - d.angle), Math.cos(angle - d.angle));
+      d.angle = angle;
+      const w = this.state.walk;
+      w.progress = clamp01(w.progress + turn / (2 * Math.PI));
+      const n = this.cum.length - 1;
+      if (w.progress >= 1) {
+        w.laps += 1;
+        this.walked = this.circulation;
+        this.endDrag();
+        this.emit({ kind: "walk_done", circulation: this.circulation }, false);
+        return;
+      }
+      this.walked = this.cum[Math.min(n, Math.floor(w.progress * n))]!;
+      this.emit({ kind: "walk_to", progress: w.progress, total: this.walked }, false);
+    } else {
+      const E = this.lesson.extent;
+      const x = Math.max(-E, Math.min(E, at.x)), y = Math.max(-E, Math.min(E, at.y));
+      this.state.probes[d.index] = { x, y, curl: this.curlAt(x, y) };
+      this.poseWheel(d.index);
+    }
+  }
+
+  private endDrag() {
+    const d = this.drag;
+    if (!d) return;
+    this.drag = null;
+    this.controls.enabled = true;
+    if (d.kind === "radius" && d.moved) this.refit(this.dragFit);
+    if (d.kind === "wheel" && d.moved) {
+      const p = this.state.probes[d.index];
+      if (p) this.emit({ kind: "probe", ...p, from: d.from }, false);
+    }
+  }
+
+  /**
+   * Pointer input on the scene: pressing on a handle drags it (and keeps the
+   * camera still); a click on the plane with the wheel tool drops a wheel;
+   * anything else turns the camera.
+   */
+  private listenForPointer(canvas: HTMLCanvasElement) {
     let down: [number, number] | null = null;
-    canvas.addEventListener("pointerdown", (e) => (down = [e.clientX, e.clientY]));
-    canvas.addEventListener("pointerup", (e) => {
-      if (!this.probeTool || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
-      const r = canvas.getBoundingClientRect();
-      ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
-      const hit = ray.ray.intersectPlane(ground, new THREE.Vector3());
-      if (!hit) return;
-      const x = hit.x, y = -hit.z, E = this.lesson.extent;
-      if (Math.abs(x) > E || Math.abs(y) > E) return;
-      const probe = { x, y, curl: this.curlAt(x, y) };
+    // In the capture phase, so a press on a handle never reaches the camera controls.
+    canvas.addEventListener(
+      "pointerdown",
+      (e) => {
+        down = [e.clientX, e.clientY];
+        const g = this.grabAt(e, canvas);
+        if (!g) return;
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        canvas.setPointerCapture(e.pointerId);
+        this.startDrag(g);
+        canvas.style.cursor = "grabbing";
+      },
+      { capture: true },
+    );
+    canvas.addEventListener("pointermove", (e) => {
+      if (this.drag) {
+        const at = this.onPlane(e, canvas, this.drag.height);
+        if (at) this.moveDrag(at);
+        return;
+      }
+      if (e.buttons) return;
+      this.hover = this.grabAt(e, canvas);
+      canvas.style.cursor = this.hover ? "grab" : "";
+    });
+    const release = (e: PointerEvent) => {
+      if (this.drag) {
+        this.endDrag();
+        canvas.style.cursor = "grab";
+        down = null;
+        return;
+      }
+      if (e.type !== "pointerup" || !this.probeTool || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+      const at = this.onPlane(e, canvas, 0);
+      const E = this.lesson.extent;
+      if (!at || Math.abs(at.x) > E || Math.abs(at.y) > E) return;
+      const probe = { x: at.x, y: at.y, curl: this.curlAt(at.x, at.y) };
       this.state.probes.push(probe);
       if (this.state.probes.length > MAX_PROBES) this.state.probes.shift();
       this.placeWheels();
       this.emit({ kind: "probe", ...probe }, false);
+    };
+    canvas.addEventListener("pointerup", release);
+    canvas.addEventListener("pointercancel", release);
+    canvas.addEventListener("pointerleave", () => {
+      if (!this.drag) this.hover = null;
+    });
+  }
+
+  /** Poses the handles for this frame: where they are, what they read, and how they breathe. */
+  private poseHandles() {
+    const R = this.state.radius;
+    const radiusOn = this.handlesOn.has("radius");
+    this.knob.visible = this.knobArm.visible = radiusOn;
+    this.knobArm.rotation.y = KNOB_ANGLE;
+    this.knobArm.scale.x = R;
+    this.knob.position.copy(V(R * Math.cos(KNOB_ANGLE), R * Math.sin(KNOB_ANGLE), 0.02));
+    const value = fixed(R, 2);
+    if (this.knobTag.dataset.value !== value) {
+      this.knobTag.dataset.value = value;
+      setTex(this.knobTag, `$R = ${value}$`);
+    }
+    this.walkerHalo.visible = this.handlesOn.has("walk");
+
+    const breath = (tool: Tool) => {
+      const t = this.clock - (this.handleSince.get(tool) ?? -Infinity);
+      return t < BREATHE_SECONDS ? Math.sin((Math.PI * t) / (BREATHE_SECONDS / 2)) ** 2 : 0;
+    };
+    const held = (kind: Grab["kind"]) => this.drag?.kind === kind || (!this.drag && this.hover?.kind === kind);
+    for (const [halo, tool, kind] of [[this.knobHalo, "radius", "radius"], [this.walkerHalo, "walk", "walker"]] as const) {
+      const b = breath(tool);
+      const on = held(kind) ? 1 : 0;
+      halo.scale.setScalar(1 + 0.45 * b + 0.25 * on);
+      (halo.material as THREE.MeshBasicMaterial).opacity = 0.2 + 0.25 * b + 0.2 * on;
+    }
+    this.wheels.forEach((w, i) => {
+      const big = (this.drag?.kind === "wheel" && this.drag.index === i) || (!this.drag && this.hover?.kind === "wheel" && this.hover.index === i);
+      w.obj.scale.setScalar(big ? 1.18 : 1);
     });
   }
 
@@ -790,7 +1143,7 @@ export class MathScene {
     const rest = this.surface(x, y) + 0.05;
     wheel.position.copy(V(x, y, rest));
     obj.add(wheel);
-    const omega = this.curlAt(x, y) / 2;
+    const omega = spinRate(this.curlAt(x, y));
     const drop = 0.5;
     return {
       draw: drop,
@@ -799,7 +1152,7 @@ export class MathScene {
         const k = clamp01(t / drop);
         // A small drop with a settle, like setting it down.
         wheel.position.y = rest + 0.5 * (1 - easeOut(k)) ** 2;
-        wheel.rotation.y += omega * dt * 1.2;
+        wheel.rotation.y += omega * dt;
         return Math.min(1, k * 2);
       },
     };
@@ -886,7 +1239,7 @@ export class MathScene {
 
   private frame(dt: number) {
     this.clock += dt;
-    for (const w of this.wheels) w.obj.rotation.y += w.omega * dt * 1.2;
+    for (const w of this.wheels) w.obj.rotation.y += w.omega * dt;
 
     if (this.glide) {
       const g = this.glide;
@@ -940,6 +1293,8 @@ export class MathScene {
       }
     }
     this.drawInk(dt);
+    this.poseHandles();
+    for (const [on, tag] of this.tags) this.placeTag(on, tag.obj);
 
     this.controls.update();
     this.renderer.render(this.scene, this.camera);

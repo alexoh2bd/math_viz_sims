@@ -50,17 +50,38 @@ input::placeholder { color: var(--faint); }
 .switch { margin-top: -8px; }
 
 /* ---------- teacher: shell ---------- */
-.shell { display: grid; grid-template-columns: 232px 1fr; min-height: 100vh; }
+.shell { display: grid; grid-template-columns: 264px 1fr; min-height: 100vh; }
 .sidebar { position: sticky; top: 0; height: 100vh; display: grid; grid-template-rows: auto auto 1fr auto; padding: 16px 12px; border-right: 1px solid var(--line); background: var(--bg); }
 .sidebar .brand { padding: 4px 8px 20px; }
 .nav-head { display: flex; align-items: center; justify-content: space-between; padding: 0 2px 4px 8px; color: var(--muted); }
 .nav-head .icon-btn { width: 28px; height: 28px; }
-.nav-list { display: flex; flex-direction: column; gap: 1px; overflow-y: auto; }
-.nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 32px; padding: 0 8px; border-radius: 8px; color: var(--muted); transition: background-color 150ms var(--ease), color 150ms var(--ease); }
+.nav-list { display: flex; flex-direction: column; gap: 1px; min-height: 0; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.nav-list ul { margin: 0; padding: 0; list-style: none; }
+.nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; min-height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font: inherit; text-align: left; cursor: pointer; transition: background-color 150ms var(--ease), color 150ms var(--ease); }
 .nav-item:hover { background: var(--hover); color: var(--ink); }
 .nav-item[aria-current] { background: var(--sunken); color: var(--ink); font-weight: 500; }
-.nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nav-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nav-count { font: 400 12px var(--mono); color: var(--faint); }
+/* A class: a chevron that folds its lessons, then its name. */
+.nav-row { display: flex; align-items: center; }
+.nav-toggle { flex: none; display: grid; place-items: center; width: 24px; height: 32px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--faint); cursor: pointer; transition: color 150ms var(--ease); }
+.nav-toggle:hover { color: var(--ink); }
+.nav-toggle svg { width: 14px; height: 14px; stroke-width: 2; transition: rotate 240ms var(--ease); }
+.nav-node[data-open] > .nav-row .nav-toggle svg { rotate: 90deg; }
+.nav-class { flex: 1; min-width: 0; padding-left: 4px; }
+.nav-class[data-active] { color: var(--ink); font-weight: 500; }
+/* Folding animates the height: the list sits in a grid row that grows from nothing. */
+.nav-fold { display: grid; grid-template-rows: 0fr; visibility: hidden; transition: grid-template-rows 280ms var(--ease), visibility 0s 280ms; }
+.nav-node[data-open] > .nav-fold { grid-template-rows: 1fr; visibility: visible; transition: grid-template-rows 280ms var(--ease); }
+.nav-fold > div { min-height: 0; overflow: hidden; }
+.nav-list .nav-lessons { display: flex; flex-direction: column; gap: 1px; padding: 1px 0 6px 28px; }
+.nav-lesson, .nav-list .nav-assign ul .nav-item { padding-top: 6px; padding-bottom: 6px; font-size: 14px; line-height: 1.35; }
+.nav-lesson .nav-name, .nav-assign ul .nav-name { white-space: normal; }
+.nav-assign summary { list-style: none; justify-content: flex-start; color: var(--faint); font-size: 14px; }
+.nav-assign summary::-webkit-details-marker { display: none; }
+.nav-assign summary svg { flex: none; width: 14px; height: 14px; stroke-width: 1.8; }
+.nav-assign[open] summary { color: var(--ink); }
+.nav-list .nav-assign ul { display: flex; flex-direction: column; gap: 1px; padding-left: 12px; animation: rise 200ms var(--ease) both; }
 .nav-new { padding: 2px 0; animation: rise 200ms var(--ease) both; }
 .nav-new input { width: 100%; height: 32px; padding: 0 8px; border-radius: 8px; }
 .me { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 2px 0 8px; border-top: 1px solid var(--line); }
@@ -84,13 +105,10 @@ input::placeholder { color: var(--faint); }
 .join [data-tip]:hover::after { translate: 0 0; }
 .big-code { font: 500 14px var(--mono); letter-spacing: 0.3em; padding: 14px 20px; border-radius: 10px; background: var(--surface); box-shadow: var(--shadow); }
 
-.tabs { display: flex; gap: 20px; margin: 20px 0 8px; border-bottom: 1px solid var(--line); }
-.tab { display: inline-flex; align-items: center; gap: 6px; height: 36px; margin-bottom: -1px; padding: 0; border: 0; border-bottom: 1px solid transparent; background: none; color: var(--muted); cursor: pointer; transition: color 150ms var(--ease), border-color 150ms var(--ease); }
-.tab:hover { color: var(--ink); }
-.tab[aria-current] { color: var(--ink); border-bottom-color: var(--ink); font-weight: 500; }
-.tab.add span { display: inline-flex; align-items: center; gap: 6px; }
-.tab svg { width: 14px; height: 14px; stroke-width: 1.8; }
-.tab.open { margin-left: auto; }
+.class-actions { display: flex; align-items: center; gap: 24px; }
+.open-lesson { display: inline-flex; white-space: nowrap; align-items: center; gap: 6px; color: var(--muted); transition: color 150ms var(--ease); }
+.open-lesson:hover { color: var(--ink); }
+.open-lesson svg { width: 14px; height: 14px; stroke-width: 1.8; }
 .try { margin-top: -16px; }
 
 .section { margin-top: 32px; animation: rise 400ms var(--ease) both; }
@@ -165,7 +183,6 @@ input::placeholder { color: var(--faint); }
 .m-detail dt { color: var(--faint); }
 .m-detail dd { margin: 0; }
 .inputs { display: flex; flex-wrap: wrap; gap: 4px 16px; color: var(--muted); }
-.inputs.mono { font-size: 13px; }
 .input em { margin-left: 6px; font-style: normal; color: var(--faint); }
 .who { display: flex; flex-wrap: wrap; gap: 4px 14px; }
 .who .link { font-weight: 400; }
@@ -229,4 +246,6 @@ input::placeholder { color: var(--faint); }
   .shell { grid-template-columns: 1fr; }
   .sidebar { position: static; height: auto; grid-template-rows: auto; }
   .page { padding: 24px 20px 64px; }
+  .class-head { flex-direction: column; gap: 12px; }
+  .class-actions { flex-wrap: wrap; gap: 8px 24px; }
 }

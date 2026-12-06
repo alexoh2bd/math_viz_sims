@@ -1,25 +1,39 @@
-import { compile, type EvalFunction } from "mathjs";
+import { type EvalFunction, FunctionNode, type MathNode, OperatorNode, ParenthesisNode, parse as mathParse, SymbolNode } from "mathjs";
 import type { Answer, CheckResult, SceneState } from "./lesson.ts";
+import { normaliseSymbols, toPlainMaths } from "./maths.ts";
 
-/** Accept the symbols people type or paste: π, ², ×, a Unicode minus. */
-function normalise(input: string): string {
-  return input
-    .replaceAll("π", "pi")
-    .replaceAll("²", "^2")
-    .replaceAll("³", "^3")
-    .replaceAll("⁴", "^4")
-    .replaceAll("×", "*")
-    .replaceAll("·", "*")
-    .replaceAll("−", "-")
-    .trim();
-}
-
-function parse(input: string): EvalFunction | null {
+/**
+ * Reads a learner's maths, typed plain ("3x^2 + 3y^2") or as TeX from the maths
+ * field ("$3x^{2}+3y^{2}$"), or null when it isn't maths at all.
+ *
+ * Letters written side by side multiply, as on paper: with variables x and y,
+ * "2xy" is 2·x·y and "y(1 - y)" is y·(1 - y), where mathjs alone would read a
+ * variable called "xy" and a function called "y". An equation answers with its
+ * right-hand side, as people write what they found: "curl = 3x^2 + 3y^2".
+ */
+function parse(input: string, vars: string[] = []): EvalFunction | null {
+  const plain = toPlainMaths(input);
+  if (plain === null) return null;
+  const answer = plain.split(/(?<![<>=!])=(?!=)/).at(-1)!;
   try {
-    return compile(normalise(input));
+    return splitLetters(mathParse(normaliseSymbols(answer)), vars).compile();
   } catch {
     return null;
   }
+}
+
+/** Splits names made only of the variables' letters into products, and calls of a variable into products. */
+function splitLetters(node: MathNode, vars: string[]): MathNode {
+  const times = (a: MathNode, b: MathNode) => new OperatorNode("*", "multiply", [a, b], true);
+  return node.transform((n) => {
+    if (n instanceof SymbolNode && n.name.length > 1 && !vars.includes(n.name) && [...n.name].every((c) => vars.includes(c))) {
+      return [...n.name].map((c): MathNode => new SymbolNode(c)).reduce(times);
+    }
+    if (n instanceof FunctionNode && vars.includes(n.fn.name) && n.args.length === 1) {
+      return times(new SymbolNode(n.fn.name), new ParenthesisNode(splitLetters(n.args[0]!, vars)));
+    }
+    return n;
+  });
 }
 
 function evalAt(fn: EvalFunction, scope: Record<string, number>): number | null {
@@ -40,8 +54,8 @@ const SAMPLES = [
 
 /** True when two expressions in `vars` agree at every sample point. */
 export function sameExpression(a: string, b: string, vars: string[]): boolean {
-  const fa = parse(a);
-  const fb = parse(b);
+  const fa = parse(a, vars);
+  const fb = parse(b, vars);
   if (!fa || !fb) return false;
   return SAMPLES.every((p) => {
     const scope = Object.fromEntries(vars.map((v, i) => [v, p[i % p.length]!]));
@@ -67,7 +81,7 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
     }
     case "expression": {
       if (!input.trim()) return { ok: false };
-      const fn = parse(input);
+      const fn = parse(input, answer.vars);
       if (!fn) return { ok: false, unreadable: true, feedback: "I couldn't read that. Try something like 2x^2 + y." };
       const scope = Object.fromEntries(answer.vars.map((v) => [v, 0.7]));
       if (evalAt(fn, scope) === null) {

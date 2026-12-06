@@ -58,9 +58,14 @@ type Bounce = [start: number, air: number, height: number];
 type Drop = { mesh: THREE.Mesh; v: THREE.Vector3; life: number; size: number };
 const DROP_LIFE = 0.8;
 
+/** A reaction starts this long (seconds) before its first move, so the mascot has grown by then. */
+const GROW_LEAD = 0.25;
+
 /**
- * The tutor's companion: a soft coral blob with two eyes, sitting in the
- * corner of the stage. At rest it stays quiet so the lesson leads: it
+ * The tutor's companion: a soft coral blob with two eyes, small at the top
+ * centre of the stage. It grows for its reactions and shrinks back once
+ * they're done (the host's data-reacting; the sizes are in styles.css).
+ * At rest it stays quiet so the lesson leads: it
  * breathes and blinks, turns its eyes toward the chat while the learner
  * speaks or types, looks up while the tutor thinks, follows the tutor's marks
  * with its eyes, and moves a little with the voice. Its reactions are where it
@@ -143,7 +148,9 @@ export class Mascot {
 
   react(kind: MascotReaction) {
     if (this.host.hidden) return;
-    this.reaction = { kind, t: 0, landings: 0 };
+    const growing = this.host.dataset.reacting === undefined;
+    this.host.dataset.reacting = "";
+    this.reaction = { kind, t: growing ? -GROW_LEAD : 0, landings: 0 };
   }
 
   /** Talking without audio (the voice is muted): it moves for a moment as words appear. */
@@ -320,7 +327,10 @@ export class Mascot {
           length = 1.3;
           break;
       }
-      if (k > length) this.reaction = null;
+      if (k > length) {
+        this.reaction = null;
+        delete this.host.dataset.reacting;
+      }
     }
 
     // The hops: stretched while it flies; each landing kicks the body into a jiggle and a ripple.

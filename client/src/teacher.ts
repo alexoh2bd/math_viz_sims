@@ -1,11 +1,11 @@
-// The teacher dashboard: your classes on the left; for the open class, each
-// student's progress through a lesson, where the class goes wrong, and any
+// The teacher dashboard: your classes on the left, each opening onto its
+// lessons; for the open lesson, each student's progress, where the class goes wrong, and any
 // student's conversation replayed.
 //
 // The address says what's open: #<class>/<lesson>/<student>/<step>, each part
 // optional; with a step, the student's replay opens at that step.
 
-import { Check, ChevronRight, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, Play, Plus, RotateCcw, X } from "lucide";
+import { Check, ChevronRight, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, NotebookPen, Play, Plus, RotateCcw, X } from "lucide";
 import type { CatalogLesson, ClassDetail, ClassSummary } from "../../server/classes.ts";
 import { NEEDED_HELP_AT, neededHelp, type MistakeGroup, type Question, type Report, type ReplaySession, type StudentStep } from "../../shared/report.ts";
 import { ago, api, ApiError, authPage, brand, button, duration, el, icon, me, showFailure, signOut, type User } from "./account.ts";
@@ -43,8 +43,8 @@ window.addEventListener("focus", () => {
 
 async function route() {
   const r = readRoute();
-  renderSidebar(r.classId);
   const cls = classes.find((c) => c.id === r.classId) ?? classes[0];
+  renderSidebar(cls?.id, r.lessonId);
   if (!cls) return renderNoClasses();
   if (cls.id !== r.classId) return go({ classId: cls.id });
   // Opening or closing a student keeps the page as it is.
@@ -87,18 +87,20 @@ const drawer = () => root.querySelector<HTMLElement>(".drawer")!;
 
 // ---------- sidebar ----------
 
-function renderSidebar(activeId: string | undefined) {
-  const list = el("div", "nav-list");
-  for (const c of classes) {
-    const a = el("a", "nav-item", el("span", "nav-name", c.name), el("span", "nav-count", String(c.students)));
-    a.href = `#${encodeURIComponent(c.id)}`;
-    if (c.id === (activeId ?? classes[0]?.id)) a.setAttribute("aria-current", "page");
-    list.append(a);
-  }
+/** Classes whose lessons are showing in the sidebar. Opening a class unfolds it; the teacher can fold it again. */
+const expanded = new Set<string>();
+let unfoldedFor: string | undefined;
+
+function renderSidebar(activeClass: string | undefined, activeLesson: string | undefined) {
+  if (activeClass && activeClass !== unfoldedFor) expanded.add(activeClass);
+  unfoldedFor = activeClass;
+  const list = el("ul", "nav-list");
+  for (const c of classes) list.append(classNode(c, c.id === activeClass, activeLesson));
 
   const add = button(icon(Plus), "icon-btn", () => {
-    const form = newClassForm(() => form.remove());
-    list.append(form);
+    const form = newClassForm(() => item.remove());
+    const item = el("li", "", form);
+    list.append(item);
     form.querySelector("input")!.focus();
   });
   add.setAttribute("aria-label", "New class");
@@ -118,6 +120,64 @@ function renderSidebar(activeId: string | undefined) {
     list,
     el("div", "me", el("div", "me-text", el("b", "", user.name), el("span", "", user.email)), out),
   );
+}
+
+/** A class in the sidebar: its name, and under it the lessons it has, then the rest to assign. */
+function classNode(c: ClassSummary, active: boolean, activeLesson: string | undefined) {
+  const group = el("ul", "nav-lessons");
+  group.id = `lessons-${c.id}`;
+  for (const id of c.lessons) {
+    const l = catalog.find((x) => x.id === id);
+    if (!l) continue;
+    const a = el("a", "nav-item nav-lesson", el("span", "nav-name", l.title));
+    a.href = `#${encodeURIComponent(c.id)}/${encodeURIComponent(l.id)}`;
+    a.title = l.title;
+    if (active && l.id === activeLesson) a.setAttribute("aria-current", "page");
+    group.append(el("li", "", a));
+  }
+  const unassigned = catalog.filter((l) => !c.lessons.includes(l.id));
+  if (unassigned.length) group.append(el("li", "", assignMenu(c, unassigned)));
+
+  const open = expanded.has(c.id);
+  const toggle = button(icon(ChevronRight), "nav-toggle", () => {
+    const now = !node.hasAttribute("data-open");
+    node.toggleAttribute("data-open", now);
+    toggle.setAttribute("aria-expanded", String(now));
+    if (now) expanded.add(c.id);
+    else expanded.delete(c.id);
+  });
+  toggle.setAttribute("aria-expanded", String(open));
+  toggle.setAttribute("aria-controls", group.id);
+  toggle.setAttribute("aria-label", `${c.name}: lessons`);
+
+  const name = el("a", "nav-item nav-class", el("span", "nav-name", c.name), el("span", "nav-count", String(c.students)));
+  name.href = `#${encodeURIComponent(c.id)}`;
+  if (active) name.dataset.active = "";
+  const node = el("li", "nav-node", el("div", "nav-row", toggle, name), el("div", "nav-fold", el("div", "", group)));
+  if (open) node.dataset.open = "";
+  return node;
+}
+
+/** Lessons not yet given to the class, behind one quiet row. */
+function assignMenu(c: ClassSummary, lessons: CatalogLesson[]) {
+  const menu = el("details", "nav-assign");
+  menu.open = c.lessons.length === 0;
+  menu.append(
+    el("summary", "nav-item", icon(Plus), el("span", "nav-name", "Assign a lesson")),
+    el(
+      "ul", "",
+      ...lessons.map((l) => {
+        const b = button(el("span", "nav-name", l.title), "nav-item", async () => {
+          await api("PUT", `/classes/${c.id}/lessons/${l.id}`);
+          c.lessons = [...c.lessons, l.id];
+          go({ classId: c.id, lessonId: l.id });
+        });
+        b.title = `Assign ${l.title}`;
+        return el("li", "", b);
+      }),
+    ),
+  );
+  return menu;
 }
 
 function newClassForm(onCancel: () => void) {
@@ -174,30 +234,17 @@ async function renderClass(classId: string, r: Route) {
 
   const head = el(
     "header", "class-head",
-    el("div", "class-title", el("b", "", detail.name), el("span", "muted", `${detail.students} ${detail.students === 1 ? "student" : "students"}`)),
-    joinCode(detail.code),
-  );
-  const unassigned = catalog.filter((l) => !detail.lessons.includes(l.id));
-  const tabs = el(
-    "div", "tabs",
-    ...assigned.map((l) => {
-      const a = el("a", "tab", l.title);
-      a.href = `#${encodeURIComponent(classId)}/${encodeURIComponent(l.id)}`;
-      if (l.id === lesson?.id) a.setAttribute("aria-current", "page");
-      return a;
-    }),
-    ...unassigned.map((l) =>
-      button(el("span", "", icon(Plus), `Assign ${l.title}`), "tab add", async () => {
-        await api("PUT", `/classes/${classId}/lessons/${l.id}`);
-        go({ classId, lessonId: l.id });
-      }),
+    el(
+      "div", "class-title",
+      el("span", "muted", `${detail.name} · ${plural(detail.students, "student")}`),
+      el("b", "", lesson?.title ?? detail.name),
     ),
-    ...(lesson ? [openLesson(lesson.id)] : []),
+    el("div", "class-actions", ...(lesson ? [openLesson(lesson.id)] : []), joinCode(detail.code)),
   );
 
   const body: HTMLElement[] = [];
   if (!lesson) {
-    body.push(el("div", "empty", el("b", "", "Assign a lesson"), el("p", "muted", "Students in this class see the lessons you assign.")));
+    body.push(el("div", "empty", el("b", "", "Assign a lesson"), el("p", "muted", "Pick one under the class on the left. Students see the lessons you assign.")));
   } else if (!detail.students) {
     body.push(
       el(
@@ -212,14 +259,14 @@ async function renderClass(classId: string, r: Route) {
     body.push(progressTable(report, classId), struggles(report, classId));
   }
 
-  page().replaceChildren(head, tabs, ...body);
+  page().replaceChildren(head, ...body);
   shownPage = `${classId}/${lesson?.id ?? ""}`;
   await syncStudent(r);
 }
 
 /** The lesson as students see it, to try it yourself. */
 function openLesson(lessonId: string) {
-  const a = el("a", "tab open", icon(Play), "Open lesson");
+  const a = el("a", "open-lesson", icon(Play), "Open lesson");
   a.href = `/lesson.html?id=${encodeURIComponent(lessonId)}`;
   return a;
 }
@@ -448,7 +495,7 @@ function mistakeRow(m: ClassMistake, key: string, total: number, replayAt: (stud
   const detail = el(
     "dl", "m-detail",
     el("dt", "", m.picked ? "Picked" : "Wrote"),
-    el("dd", m.picked ? "inputs" : "inputs mono", ...m.inputs.map((inp) => el("span", "input", inp.text, ...(inp.count > 1 ? [el("em", "", `×${inp.count}`)] : [])))),
+    el("dd", "inputs", ...m.inputs.map((inp) => el("span", "input", tex(el("span"), inp.text), ...(inp.count > 1 ? [el("em", "", `×${inp.count}`)] : [])))),
     ...(m.feedback ? [el("dt", "", "Lesson replied"), feedback] : []),
     el("dt", "", "Students"),
     el("dd", "who", ...m.students.map((s) => button(s.name, "link", () => replayAt(s.id, m.stepId)))),
@@ -458,7 +505,7 @@ function mistakeRow(m: ClassMistake, key: string, total: number, replayAt: (stud
 
 function questionRow(q: ClassQuestion, replayAt: (studentId: string, stepId: string) => void) {
   return button(
-    el("span", "q-line", el("span", "q-text", `“${q.text}”`), el("span", "q-who", `${q.name} · step ${q.stepIndex + 1}`), el("span", "q-when", ago(q.at))),
+    el("span", "q-line", tex(el("span", "q-text"), `“${q.text}”`), el("span", "q-who", `${q.name} · step ${q.stepIndex + 1}`), el("span", "q-when", ago(q.at))),
     "q-row",
     () => replayAt(q.studentId, q.stepId),
   );
@@ -515,6 +562,12 @@ const TONE: Record<"hint" | "wrong" | "right", [string, typeof Check]> = {
   right: ["Correct", Check],
 };
 
+/** `node` with `text` set in it, its $...$ maths rendered. */
+function tex<T extends HTMLElement>(node: T, text: string): T {
+  setTex(node, text);
+  return node;
+}
+
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 
@@ -527,7 +580,10 @@ function replaySession(s: ReplaySession, n: number): HTMLElement[] {
       divider.dataset.step = String(item.index);
       out.push(divider);
     } else if (item.kind === "learner") {
-      out.push(el("div", `msg learner${item.mono ? " mono" : ""}`, item.text));
+      out.push(tex(el("div", "msg learner"), item.text));
+    } else if (item.kind === "board") {
+      const text = tex(el("span", "text"), item.text);
+      out.push(el("div", `msg board-line ${item.by}`, icon(NotebookPen), el("span", "who", item.by === "tutor" ? "Tutor's note" : "On the board"), text));
     } else {
       const body = el("div", "body");
       if (item.tone) {

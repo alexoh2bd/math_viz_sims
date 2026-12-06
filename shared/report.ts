@@ -6,6 +6,7 @@
 // Replaying a solved step later, after "Start over", doesn't change their numbers.
 
 import type { Lesson, Step } from "./lesson.ts";
+import { learnerTex } from "./maths.ts";
 
 /** One row of the events table, as the client logged it (see client/src/log.ts). */
 export type LoggedEvent = {
@@ -48,17 +49,17 @@ export type MistakeGroup = {
   answers: number;
   /** Who made it, in roster order. */
   students: { id: string; name: string }[];
-  /** What students actually typed or picked, most common first. */
+  /** What students actually typed or picked, most common first. Their maths is inline TeX. */
   inputs: { text: string; count: number }[];
 };
 
-/** Something a student said to the tutor that wasn't an answer: a question, a thought. */
+/** Something a student said to the tutor that wasn't an answer: a question, a thought. Their maths is inline TeX. */
 export type Question = { studentId: string; name: string; text: string; at: string };
 
 export type StepSummary = {
   id: string;
   title: string;
-  /** How the step is answered: typed (shown in mono), picked from options, or done in the scene. */
+  /** How the step is answered: typed, picked from options, or done in the scene. */
   answer: "typed" | "picked" | "scene";
   reached: number;
   solved: number;
@@ -104,12 +105,10 @@ type Payload = Record<string, unknown>;
 const asPayload = (p: unknown): Payload => (p && typeof p === "object" ? (p as Payload) : {});
 const str = (p: Payload, k: string) => (typeof p[k] === "string" ? (p[k] as string) : null);
 
-/** How the learner's answer looked in the conversation: a choice's label, or what they typed. */
-function shownInput(step: Step, input: string): { text: string; mono: boolean } {
-  if (step.answer.kind === "choice") {
-    return { text: step.answer.options.find((o) => o.id === input)?.label ?? input, mono: false };
-  }
-  return { text: input, mono: true };
+/** How the learner's answer looked in the conversation: a choice's label, or what they wrote with its maths as inline TeX. */
+function shownInput(step: Step, input: string): string {
+  if (step.answer.kind === "choice") return step.answer.options.find((o) => o.id === input)?.label ?? input;
+  return learnerTex(input);
 }
 
 /**
@@ -171,11 +170,11 @@ function tallyStudent(lesson: Lesson, events: LoggedEvent[]): { tallies: Map<str
         t.wrong++;
         const step = lesson.steps.find((x) => x.id === stepId)!;
         const input = str(p, "input") ?? "";
-        t.wrongInputs.push({ ...identifyMistake(step, input, str(p, "feedback")), text: shownInput(step, input).text });
+        t.wrongInputs.push({ ...identifyMistake(step, input, str(p, "feedback")), text: shownInput(step, input) });
       }
     } else if (e.kind === "ask") {
       const text = str(p, "text")?.trim();
-      if (text) t.questions.push({ text, at: e.at });
+      if (text) t.questions.push({ text: learnerTex(text), at: e.at });
     } else if (e.kind === "hint") {
       t.hints++;
     } else if (e.kind === "step_solved") {
@@ -270,14 +269,17 @@ export function buildReport(lesson: Lesson, students: ReportStudent[], events: L
 export type ReplayItem =
   | { kind: "step"; at: string; index: number; title: string }
   | { kind: "tutor"; at: string; tone?: "hint" | "wrong" | "right"; text: string[] }
-  | { kind: "learner"; at: string; text: string; mono: boolean };
+  /** What the learner said, picked or did; their maths is inline TeX. */
+  | { kind: "learner"; at: string; text: string }
+  /** A line put on the learner's board: one they wrote, or a note of the tutor's. Inline TeX. */
+  | { kind: "board"; at: string; by: "learner" | "tutor"; text: string };
 
 export type ReplaySession = { id: string; startedAt: string; items: ReplayItem[] };
 
 /**
  * One student's conversation, rebuilt from their log: what the tutor said, what
- * they answered, asked and did in the scene, and the replies they got, session
- * by session in order.
+ * they answered, asked and did in the scene, the replies they got, and what
+ * went on their board, session by session in order.
  */
 export function buildReplay(lesson: Lesson, events: LoggedEvent[]): ReplaySession[] {
   const sessions = new Map<string, ReplaySession>();
@@ -306,34 +308,41 @@ export function buildReplay(lesson: Lesson, events: LoggedEvent[]): ReplaySessio
         if (!option) break;
         if (!guesses.has(e.sessionId)) guesses.set(e.sessionId, new Map());
         guesses.get(e.sessionId)!.set(step.id, option.id);
-        add({ kind: "learner", at: e.at, text: option.label, mono: false });
+        add({ kind: "learner", at: e.at, text: option.label });
         add({ kind: "tutor", at: e.at, text: [step.prompt] });
         break;
       }
       case "reflect": {
         const text = str(p, "text");
-        if (text) add({ kind: "learner", at: e.at, text, mono: false });
+        if (text) add({ kind: "learner", at: e.at, text: learnerTex(text) });
         break;
       }
       case "answer": {
-        add({ kind: "learner", at: e.at, ...shownInput(step, str(p, "input") ?? "") });
+        add({ kind: "learner", at: e.at, text: shownInput(step, str(p, "input") ?? "") });
         // When the tutor model answered a wrong answer, its words come in the "tutor" event that follows.
         if (p.ok !== true && p.reply !== "tutor") add({ kind: "tutor", at: e.at, tone: "wrong", text: [str(p, "feedback") ?? GENERIC_WRONG] });
         break;
       }
       case "ask": {
         const text = str(p, "text");
-        if (text) add({ kind: "learner", at: e.at, text, mono: false });
+        if (text) add({ kind: "learner", at: e.at, text: learnerTex(text) });
         break;
       }
       case "task_done": {
         const did = str(p, "did");
-        if (did) add({ kind: "learner", at: e.at, text: `(in the scene) ${did}`, mono: false });
+        if (did) add({ kind: "learner", at: e.at, text: `(in the scene) ${did}` });
         break;
       }
       case "tutor": {
         const reply = str(p, "reply");
         if (reply) add({ kind: "tutor", at: e.at, text: [reply] });
+        const notes = Array.isArray(p.notes) ? p.notes.filter((n): n is string => typeof n === "string") : [];
+        for (const text of notes) add({ kind: "board", at: e.at, by: "tutor", text });
+        break;
+      }
+      case "board_line": {
+        const text = str(p, "text");
+        if (text) add({ kind: "board", at: e.at, by: "learner", text: learnerTex(text) });
         break;
       }
       case "hint": {

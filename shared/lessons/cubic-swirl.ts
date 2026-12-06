@@ -25,6 +25,7 @@ export const cubicSwirl: Lesson = {
     Q: (x) => x ** 3,
     tex: "(-y^3,\\ x^3)",
   },
+  surface: "the bowl",
   region: { radius: 1, radiusRange: [0.4, 2] },
   heightScale: 0.35,
   extent: 2.5,
@@ -52,8 +53,10 @@ export const cubicSwirl: Lesson = {
       ],
       insight: "The twist is zero at the centre and grows toward the edge. That twist has a name: the curl.",
       say: "See the difference?",
+      result: "Spin is zero at the centre and grows toward the edge: that twist is the curl.",
       layers: ["arrows", "region", "boundary", "wheels"],
       tools: ["probe"],
+      labels: { boundary: "$C$", arrows: "$\\mathbf F = (-y^3,\\ x^3)$" },
       onEnter: [{ type: "camera", view: "default" }],
       answer: {
         kind: "scene",
@@ -87,8 +90,10 @@ export const cubicSwirl: Lesson = {
       insight:
         "The curl is $3x^2 + 3y^2 = 3r^2$, where $r$ is the distance from the centre. Drawn as height it makes a bowl: flat in the middle, steep at the rim, just like the wheels.",
       say: "And there's the bowl.",
+      result: "$\\operatorname{curl} \\mathbf F = 3x^2 + 3y^2 = 3r^2$: a bowl.",
       layers: ["arrows", "region", "boundary", "wheels"],
       tools: ["probe"],
+      labels: { boundary: "$C$", arrows: "$\\mathbf F$" },
       answer: {
         kind: "expression",
         vars: ["x", "y"],
@@ -103,7 +108,7 @@ export const cubicSwirl: Lesson = {
       onSolved: [
         { type: "showLayer", layer: "solid", on: true },
         { type: "camera", view: "side" },
-        { type: "annotate", at: [1, 0, 3 * 0.35], text: "height = curl = 3r²" },
+        { type: "label", on: "solid", text: "$z = \\operatorname{curl} \\mathbf F = 3r^2$" },
       ],
     },
     {
@@ -131,8 +136,10 @@ export const cubicSwirl: Lesson = {
       ],
       insight: "Volume $= \\int_0^1 3r^2 \\cdot 2\\pi r\\,dr = \\tfrac{3\\pi}{2} \\approx 4.712$.",
       say: "That's the circulation.",
+      result: "Volume under the bowl $= \\tfrac{3\\pi}{2} \\approx 4.712$.",
       layers: ["arrows", "region", "boundary", "solid", "rings"],
       tools: ["rings"],
+      labels: { region: "$D$", solid: "$z = 3r^2$" },
       onEnter: [{ type: "camera", view: "default" }],
       answer: {
         kind: "number",
@@ -156,8 +163,10 @@ export const cubicSwirl: Lesson = {
       hints: ["Press Walk under the scene and let the walker get all the way round."],
       insight: "The walk gives 4.712 too. Green's theorem turned a hard line integral into an easy volume.",
       say: "Same number.",
+      result: "Walking round $C$ gives $\\oint_C \\mathbf F \\cdot d\\mathbf r = \\tfrac{3\\pi}{2}$ too.",
       layers: ["arrows", "region", "boundary", "solid", "walker"],
       tools: ["walk"],
+      labels: { boundary: "$C$" },
       onEnter: [
         { type: "camera", view: "default" },
         { type: "readout", name: "volume", on: true },
@@ -182,8 +191,10 @@ export const cubicSwirl: Lesson = {
       ],
       insight: "The circulation is $\\tfrac{3\\pi}{2}R^4$, so doubling $R$ multiplies it by $2^4 = 16$.",
       say: "Sixteen times. Watch it grow.",
+      result: "Circulation $= \\tfrac{3\\pi}{2}R^4$: doubling $R$ multiplies it by 16.",
       layers: ["arrows", "region", "boundary", "solid", "walker"],
       tools: ["radius", "walk"],
+      labels: { boundary: "$C$", solid: "$z = 3r^2$" },
       onEnter: [
         { type: "readout", name: "volume", on: true },
         { type: "readout", name: "circulation", on: true },

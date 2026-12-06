@@ -7,7 +7,8 @@ function split(...pieces: string[]) {
   const out = [...pieces.flatMap((p) => s.push(p)), ...s.flush()];
   const said = out.filter((p) => p.channel === "say").map((p) => p.text).join("");
   const written = out.filter((p) => p.channel === "write").map((p) => p.text).join("");
-  return { said, written };
+  const noted = out.filter((p) => p.channel === "note").map((p) => p.text).join("");
+  return noted ? { said, written, noted } : { said, written };
 }
 
 describe("what the tutor says and what it writes", () => {
@@ -32,5 +33,17 @@ describe("what the tutor says and what it writes", () => {
 
   test("words that start like a marker are just words", () => {
     expect(split("SAY: Sa", "me again.\nWRITE: Wr", "ite it as $3x^2$.")).toEqual({ said: "Same again.", written: "Write it as $3x^2$." });
+  });
+
+  test("notes for the board come after, and words starting like NOTE are just words", () => {
+    expect(split("SAY: No", "pe, not quite.\nWRITE: Not the sign: the power.\nNO", "TE: $\\partial Q/\\partial x = 3x^2$")).toEqual({
+      said: "Nope, not quite.",
+      written: "Not the sign: the power.",
+      noted: "$\\partial Q/\\partial x = 3x^2$",
+    });
+  });
+
+  test("two parts of the same kind stay on separate lines", () => {
+    expect(split("WRITE: Good.\nNOTE: $a = 1$\nNOTE: $b = 2$")).toEqual({ said: "", written: "Good.", noted: "$a = 1$\n$b = 2$" });
   });
 });

@@ -13,8 +13,26 @@ export type Field = {
 export const LAYERS = ["arrows", "region", "boundary", "wheels", "solid", "rings", "walker"] as const;
 export type Layer = (typeof LAYERS)[number];
 
-/** Things the learner can do to the scene in a step. */
+/**
+ * Things the learner can do to the scene in a step. Each one is a handle in the
+ * scene itself, plus a control under it for the keyboard:
+ * - probe: click the plane to drop a paddle wheel, drag a wheel to move it;
+ * - radius: drag the knob on C to resize it (and the Radius slider);
+ * - rings: the Rings slider;
+ * - walk: drag the walker along C, or press Walk round C. Dragging it all the way round is a lap too.
+ */
 export type Tool = "probe" | "radius" | "rings" | "walk";
+
+/** Things in the scene that can carry a name tag. */
+export const LABELLED = ["boundary", "region", "arrows", "solid"] as const;
+export type Labelled = (typeof LABELLED)[number];
+
+/**
+ * Name tags for a step: what each labelled thing is called while the step is
+ * on, like `{ boundary: "$C$", solid: "$z = 3r^2$" }`. Inline TeX between $...$.
+ * The scene places each tag by its thing and fades it in and out with the step.
+ */
+export type Labels = Partial<Record<Labelled, string>>;
 
 export type Readout = "circulation" | "volume";
 
@@ -48,7 +66,8 @@ export type Mark =
 export type SceneAction =
   | { type: "showLayer"; layer: Layer; on: boolean }
   | { type: "highlight"; target: Target }
-  | { type: "annotate"; at: [number, number, number]; text: string }
+  /** Puts a name tag on a thing in the scene, or changes what it says, for the rest of the step. */
+  | { type: "label"; on: Labelled; text: string }
   /** Glides the radius of C to a value. */
   | { type: "setRadius"; value: number }
   | { type: "camera"; view: View }
@@ -65,10 +84,13 @@ export type SceneState = {
 
 /** Something the learner (or the lesson) just did to the scene. */
 export type SceneChange =
-  | { kind: "probe"; x: number; y: number; curl: number }
+  /** A wheel now at (x, y): dropped there, or dragged there `from` another spot. */
+  | { kind: "probe"; x: number; y: number; curl: number; from?: [number, number] }
   | { kind: "radius"; value: number }
   | { kind: "rings"; value: number }
   | { kind: "walk_start" }
+  /** The walker dragged along C: `progress` of a lap from the start, having collected `total`. */
+  | { kind: "walk_to"; progress: number; total: number }
   | { kind: "walk_done"; circulation: number };
 
 /**
@@ -157,8 +179,15 @@ export type Step = {
   insight: string;
   /** What the voice says as the step is solved and the scene shows why: a few words. */
   say: string;
+  /**
+   * What the step established, in one line that reads on its own: "The curl is $3r^2$".
+   * It goes onto the board's "What we know" once the step is solved. Inline TeX between $...$.
+   */
+  result: string;
   layers: Layer[];
   tools: Tool[];
+  /** Name tags in the scene while this step is on: on what it is about, not on everything. */
+  labels?: Labels;
   answer: Answer;
   onEnter?: SceneAction[];
   onSolved?: SceneAction[];
@@ -182,6 +211,8 @@ export type Lesson = {
   /** The subject, shown above the title. */
   topic: string;
   field: Field;
+  /** What the curl surface looks like, as the readouts name it: "the bowl", "the dome". */
+  surface: string;
   region: { radius: number; radiusRange: [number, number] };
   /** Curl is drawn as height × this. */
   heightScale: number;

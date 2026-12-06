@@ -19,7 +19,9 @@
             <span class="topic" id="topic"></span>
             <b id="title"></b>
           </div>
-          <div class="actions"></div>
+          <div class="actions">
+            <button type="button" class="icon-btn board-open tip-below" id="boardOpen" aria-label="Show the board" data-tip="Board"></button>
+          </div>
         </div>
         <div class="progress" aria-label="Progress">
           <div class="segs" id="steps"></div>
@@ -32,8 +34,7 @@
       <footer class="composer" id="composer">
         <div class="chips" id="chips"></div>
         <form class="compose" id="compose">
-          <div class="field">
-            <input id="reply" autocomplete="off" spellcheck="false" aria-label="Your answer">
+          <div class="field" id="field">
             <div class="listen" aria-hidden="true">
               <button type="button" class="icon-btn cancel" id="micCancel" tabindex="-1" aria-label="Cancel" data-tip="Cancel (Esc)"></button>
               <canvas class="wave" id="wave"></canvas>
@@ -57,6 +58,8 @@
         <div class="scene-tools" id="tools"></div>
       </div>
     </main>
+
+    <aside class="board" id="board" aria-label="Board"></aside>
   </div>
   <script type="module" src="/src/main.ts"></script>
 </body>

@@ -1,8 +1,11 @@
 import type { NotTheAnswer, SceneAction } from "../../shared/lesson.ts";
-import type { Channel } from "../../shared/reply.ts";
 import type { SceneTask } from "../../shared/tasks.ts";
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
+/** A line of working on the learner's board: theirs, or a note of the tutor's. */
+export type BoardLine = { by: "learner" | "tutor"; text: string };
+/** The parts of a reply that can carry scene cues. */
+export type Spoken = "say" | "write";
 
 export type TutorTurn = {
   lessonId: string;
@@ -20,21 +23,25 @@ export type TutorTurn = {
   predicting?: boolean;
   /** The lesson is over and the learner has just explained it in their own words. */
   reflecting?: boolean;
+  /** The working on the board for the current step, in order. */
+  board?: BoardLine[];
   provider: "openrouter" | "chatgpt";
 };
 
 /**
- * Asks the tutor for one reply, in two parts: what it says aloud (`say`) and
- * what it writes in the chat (`text`). Both arrive in pieces as they are
- * written, with each scene action in its place (`cue` is how the tutor wrote
- * it, `channel` which part it was in); a task arrives once the tutor has set one.
+ * Asks the tutor for one reply: what it says aloud (`say`), what it writes in
+ * the chat (`text`), and any lines it puts on the board (`note`, one whole line
+ * each). Said and written words arrive in pieces as they are written, with each
+ * scene action in its place (`cue` is how the tutor wrote it, `channel` which
+ * part it was in); a task arrives once the tutor has set one.
  */
 export async function askTutor(
   turn: TutorTurn,
   on: {
     say: (t: string) => void;
     text: (t: string) => void;
-    action: (a: SceneAction, cue: string, channel: Channel) => void;
+    note: (t: string) => void;
+    action: (a: SceneAction, cue: string, channel: Spoken) => void;
     task: (t: SceneTask) => void;
   },
   signal?: AbortSignal,
@@ -58,9 +65,10 @@ export async function askTutor(
       const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
       if (!line.trim()) continue;
-      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction; cue?: string; channel?: Channel; task?: SceneTask };
+      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction; cue?: string; channel?: Spoken; task?: SceneTask };
       if (e.type === "text" && e.text) on.text(e.text);
       else if (e.type === "say" && e.text) on.say(e.text);
+      else if (e.type === "note" && e.text) on.note(e.text);
       else if (e.type === "action" && e.action) on.action(e.action, e.cue ?? "", e.channel ?? "say");
       else if (e.type === "task" && e.task) on.task(e.task);
       else if (e.type === "error") ok = false;

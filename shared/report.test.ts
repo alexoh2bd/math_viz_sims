@@ -116,8 +116,19 @@ describe("buildReport", () => {
     l.add("ben", "t", 5, "answer", { step: "curl", input: "x+y", ok: false, feedback: null });
     const groups = buildReport(cubicSwirl, [ana, ben], l.events).steps[1]!.mistakes;
     expect(groups.map((g) => [g.mistake, g.feedback, g.answers, g.inputs])).toEqual([
-      [slip.mistake, slip.feedback, 2, [{ text: "3x^2 - 3y^2", count: 2 }]],
-      [null, null, 2, [{ text: "x + y", count: 2 }]],
+      [slip.mistake, slip.feedback, 2, [{ text: "$\\displaystyle 3{ x}^{2}-3{ y}^{2}$", count: 2 }]],
+      [null, null, 2, [{ text: "$\\displaystyle  x+ y$", count: 2 }]],
+    ]);
+  });
+
+  it("shows typed maths as TeX, so the same answer from the maths field and from plain typing reads the same", () => {
+    const l = logOf();
+    l.add("ana", "s", 0, "answer", { step: "curl", input: "$x+y$", ok: false, feedback: null });
+    l.add("ben", "t", 0, "answer", { step: "curl", input: "(y^2-x^2)/(x^2+y^2)^2", ok: false, feedback: null });
+    const [group] = buildReport(cubicSwirl, [ana, ben], l.events).steps[1]!.mistakes;
+    expect(group!.inputs).toEqual([
+      { text: "$\\displaystyle x+y$", count: 1 },
+      { text: "$\\displaystyle \\frac{{ y}^{2}-{ x}^{2}}{{\\left({ x}^{2}+{ y}^{2}\\right)}^{2}}$", count: 1 },
     ]);
   });
 
@@ -162,18 +173,33 @@ describe("buildReplay", () => {
       { kind: "tutor", text: [cubicSwirl.problem] },
       { kind: "step", index: 0, title: spin.title },
       { kind: "tutor", text: [spin.prompt] },
-      { kind: "learner", text: "Near the centre", mono: false },
+      { kind: "learner", text: "Near the centre" },
       { kind: "tutor", tone: "wrong", text: [feedbackFor("spin", "centre")] },
       { kind: "tutor", tone: "hint", text: [spin.hints[0]] },
-      { kind: "learner", text: "Near the edge", mono: false },
+      { kind: "learner", text: "Near the edge" },
       { kind: "tutor", tone: "right", text: [spin.insight] },
       { kind: "step", index: 1, title: curl.title },
       { kind: "tutor", text: [curl.predict!.prompt] },
-      { kind: "learner", text: "x+y", mono: true },
+      { kind: "learner", text: "$\\displaystyle  x+ y$" },
       { kind: "tutor", tone: "wrong", text: [GENERIC_WRONG] },
     ]);
     expect(second!.id).toBe("a2");
     expect(second!.startedAt).toBe(log.events.at(-1)!.at);
+  });
+
+  it("shows what went on the board: the learner's lines and the tutor's notes", () => {
+    const log = logOf();
+    log.add("ana", "a1", 0, "step_enter", { step: "curl" });
+    log.add("ana", "a1", 5, "board_line", { step: "curl", text: "dQ/dx = 3x^2" });
+    log.add("ana", "a1", 8, "ask", { step: "curl", text: "and dP/dy?" });
+    log.add("ana", "a1", 9, "tutor", { step: "curl", reply: "Differentiate $P$ in $y$.", notes: ["$P = -y^3$"] });
+    const items = buildReplay(cubicSwirl, log.events)[0]!.items.map(({ at: _, ...item }) => item);
+    expect(items.slice(-4)).toEqual([
+      { kind: "board", by: "learner", text: "$\\displaystyle \\frac{\\mathrm{d}Q}{\\mathrm{d}x} = 3{ x}^{2}$" },
+      { kind: "learner", text: "and $\\frac{\\mathrm{d}P}{\\mathrm{d}y}$?" },
+      { kind: "tutor", text: ["Differentiate $P$ in $y$."] },
+      { kind: "board", by: "tutor", text: "$P = -y^3$" },
+    ]);
   });
 
   it("includes the conversation with the tutor model: questions, scene tasks, and its replies to wrong answers", () => {
@@ -188,10 +214,10 @@ describe("buildReplay", () => {
 
     const [session] = buildReplay(cubicSwirl, log.events);
     expect(session!.items.slice(3).map(({ at: _, ...item }) => item)).toEqual([
-      { kind: "learner", text: "why the minus sign?", mono: false },
+      { kind: "learner", text: "why the minus sign?" },
       { kind: "tutor", text: ["What is $\\partial P/\\partial y$?"] },
-      { kind: "learner", text: "(in the scene) Dropped a wheel 0.12 from the centre; it spins at 0.04", mono: false },
-      { kind: "learner", text: "6x", mono: true },
+      { kind: "learner", text: "(in the scene) Dropped a wheel 0.12 from the centre; it spins at 0.04" },
+      { kind: "learner", text: "$\\displaystyle 6 x$" },
       { kind: "tutor", text: ["Try one term at a time."] },
     ]);
   });
@@ -207,7 +233,7 @@ describe("buildReplay with guesses", () => {
     const [session] = buildReplay(realLesson, log.events);
     expect(session!.items.slice(2).map(({ at: _, ...item }) => item)).toEqual([
       { kind: "tutor", text: [spin.predict!.prompt] },
-      { kind: "learner", text: "Near the centre", mono: false },
+      { kind: "learner", text: "Near the centre" },
       { kind: "tutor", text: [spin.prompt] },
       { kind: "tutor", tone: "right", text: [spin.predict!.options[0]!.reveal, spin.insight] },
     ]);

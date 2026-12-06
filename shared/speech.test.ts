@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { cubicSwirl } from "./lessons/cubic-swirl.ts";
+import { lessons } from "./lessons/index.ts";
 import { toSpeech } from "./speech.ts";
 
 describe("toSpeech", () => {
@@ -19,10 +19,10 @@ describe("toSpeech", () => {
     expect(toSpeech(input)).toBe(spoken);
   });
 
-  test("every lesson text becomes plain words", () => {
-    const texts = [cubicSwirl.problem];
-    for (const s of cubicSwirl.steps) {
-      texts.push(s.prompt, s.insight, ...s.hints);
+  test.each(Object.values(lessons))("every text in $id becomes plain words", (lesson) => {
+    const texts = [lesson.problem, lesson.outro, lesson.reflect.prompt, ...lesson.recap];
+    for (const s of lesson.steps) {
+      texts.push(s.prompt, s.insight, s.result, ...s.hints, ...(s.predict ? [s.predict.prompt, ...s.predict.options.map((o) => o.reveal)] : []));
       const a = s.answer;
       if (a.kind === "choice") texts.push(...a.options.flatMap((o) => (o.feedback ? [o.feedback] : [])));
       if (a.kind === "expression" || a.kind === "number") texts.push(...(a.misconceptions ?? []).map((m) => m.feedback));

@@ -44,7 +44,7 @@ Failures throw `ChatGptPlanError` with OpenAI's `code`. On `subscription_sharing
 
 ## The tutor at the board
 
-The tutor talks and writes at once, like a teacher at the board. Each reply has a `SAY:` part and a `WRITE:` part (`shared/reply.ts`):
+The tutor talks and writes at once, like a teacher at the board. Each reply has a `SAY:` part and a `WRITE:` part, and sometimes `NOTE:` lines for the board (`shared/reply.ts`):
 
 - The voice speaks only SAY: a few words that react and steer ("That's half of it."). It never reads the chat out.
 - The chat shows WRITE: the explanation and the question, complete without the voice.
@@ -58,6 +58,16 @@ The tutor also points at the scene while it talks. It writes a cue right after t
 - The tutor can also highlight things, turn the camera, show or hide layers, and glide the radius.
 - Ink fades when the learner acts or the tutor speaks again.
 - `CUE_GUIDE` lists every cue and is what the tutor is taught. Hands-on tasks remain a tool call (`ask_in_scene`).
+
+## The board
+
+Beside the scene, on the right, is the learner's board (`client/src/board.ts`), so they never have to scroll the chat to find their place:
+
+- **Problem:** the lesson's problem, there from the start.
+- **What we know:** each step's `result` (one line in the lesson), added when the step is solved. A finished step's working folds away under its result.
+- **Working:** the learner's own numbered lines for the step they are on, plus the tutor's notes in its blue. A reply may end with `NOTE:` lines, which go to the board, at most two a turn. Either kind can be removed.
+
+The tutor sees the board with every turn. The chat and the board can each be dragged wider or narrower, or shut (`client/src/panes.ts`). A shut column comes back from a tab at the scene's edge. On a phone the board opens over the chat. Board lines show in the teacher's replay.
 
 ## Guess, then see
 

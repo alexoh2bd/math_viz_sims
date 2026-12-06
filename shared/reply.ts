@@ -1,21 +1,23 @@
 /**
  * The tutor talks and writes at once, like a teacher at the board. Each reply
- * comes in two parts, each starting on its own line:
+ * comes in parts, each starting on its own line:
  *
  *   SAY: Hmm, look at the sign again.
  *   WRITE: You subtracted $\partial P/\partial y = -3y^2$. What is minus a negative?
+ *   NOTE: $\partial Q/\partial x = 3x^2$
  *
  * The voice speaks SAY (a few words that react and steer); the chat shows WRITE
- * (the explanation). Text before either marker counts as written.
+ * (the explanation); NOTE, which is optional, puts a line on the learner's board,
+ * one note per line. Text before any marker counts as written.
  */
-export type Channel = "say" | "write";
+export type Channel = "say" | "write" | "note";
 export type ReplyPiece = { channel: Channel; text: string };
 
-const MARKER = /^[ \t]*(say|write)[ \t]*:[ \t]*/i;
-/** A line so far that could still turn into a marker: "", "SA", " WRIT", "say ". */
-const PARTIAL_MARKER = /^[ \t]*(s(a(y[ \t]*)?)?|w(r(i(t(e[ \t]*)?)?)?)?)?$/i;
+const MARKER = /^[ \t]*(say|write|note)[ \t]*:[ \t]*/i;
+/** A line so far that could still turn into a marker: "", "SA", " WRIT", "say ", "NOT". */
+const PARTIAL_MARKER = /^[ \t]*(s(a(y[ \t]*)?)?|w(r(i(t(e[ \t]*)?)?)?)?|n(o(t(e[ \t]*)?)?)?)?$/i;
 
-/** Splits a streamed reply into what is said and what is written, as it arrives. */
+/** Splits a streamed reply into what is said, written and noted, as it arrives. */
 export class ReplyStream {
   private buffer = "";
   private channel: Channel = "write";
@@ -24,6 +26,8 @@ export class ReplyStream {
   private breaks = "";
   /** Just past a marker: spaces still to come belong to it, not the text. */
   private afterMarker = false;
+  /** Text has come in the current part, since its marker. */
+  private partHasText = false;
 
   push(chunk: string): ReplyPiece[] {
     this.buffer += chunk;
@@ -48,8 +52,11 @@ export class ReplyStream {
       if (this.atLineStart) {
         const m = MARKER.exec(this.buffer);
         if (m) {
-          this.channel = m[1]!.toLowerCase() as Channel;
-          this.breaks = "";
+          const channel = m[1]!.toLowerCase() as Channel;
+          // A second part of the same kind ("NOTE: a" then "NOTE: b") stays on its own line.
+          this.breaks = channel === this.channel && this.partHasText ? "\n" : "";
+          this.channel = channel;
+          this.partHasText = false;
           this.buffer = this.buffer.slice(m[0].length);
           this.atLineStart = false;
           this.afterMarker = true;
@@ -70,6 +77,7 @@ export class ReplyStream {
       if (line.trim()) {
         emit(this.breaks + line);
         this.breaks = "";
+        this.partHasText = true;
       }
       if (nl >= 0) {
         this.breaks += "\n";

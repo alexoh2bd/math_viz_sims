@@ -6,8 +6,18 @@ import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
 
 const MAX_ROUNDS = 3;
 const MAX_HISTORY = 40;
+/** Notes the tutor may put on the board in one turn, and how long each may be. */
+const MAX_NOTES = 2;
+const MAX_NOTE_LENGTH = 160;
+const MAX_BOARD_LINES = 40;
+
+/** The parts of a reply that are said or written, which may carry scene cues; a note never does. */
+type Spoken = Exclude<Channel, "note">;
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
+
+/** A line of working on the learner's board: theirs, or a note of the tutor's. */
+export type BoardLine = { by: "learner" | "tutor"; text: string };
 
 /** The models the tutor can run on; the learner picks one per turn. */
 export const PROVIDERS = ["openrouter", "chatgpt"] as const;
@@ -37,6 +47,8 @@ export type TutorRequest = {
   predicting?: boolean;
   /** The lesson is over and the learner has just explained it in their own words. */
   reflecting?: boolean;
+  /** The working on the board for the current step, in order. */
+  board?: BoardLine[];
   provider: Provider;
 };
 
@@ -46,8 +58,10 @@ export type TutorEvent =
   | { type: "text"; text: string }
   /** Said aloud: a few words that react and steer. */
   | { type: "say"; text: string }
+  /** A line for the learner's board. */
+  | { type: "note"; text: string }
   /** A scene cue the tutor wrote at this point in what it said (or wrote); `cue` is how it was written. */
-  | { type: "action"; action: SceneAction; cue: string; channel: Channel }
+  | { type: "action"; action: SceneAction; cue: string; channel: Spoken }
   | { type: "task"; task: SceneTask }
   | { type: "error"; message: string }
   | { type: "done" };
@@ -104,11 +118,34 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
   if (req.nudge) messages.push({ role: "user", content: NUDGE_NOTE[req.nudge] });
   let taskSet = false;
   let wrote = false;
+  let notes = 0;
+  /** A note arrives in pieces; it goes to the board once its line is complete. */
+  let noteLine = "";
+  const endNote = () => {
+    const text = noteLine.replace(/\[\[[^\]]*\]\]/g, "").trim();
+    noteLine = "";
+    if (!text || notes >= MAX_NOTES || text.length > MAX_NOTE_LENGTH) return;
+    notes++;
+    send({ type: "note", text });
+  };
+  const note = (text: string) => {
+    const lines = (noteLine + text).split("\n");
+    noteLine = lines.pop()!;
+    for (const line of lines) {
+      noteLine = line;
+      endNote();
+    }
+  };
   for (let round = 0; round < MAX_ROUNDS; round++) {
     const reply = new ReplyStream();
-    const cues: Record<Channel, CueStream> = { say: new CueStream(), write: new CueStream() };
+    const cues: Record<Spoken, CueStream> = { say: new CueStream(), write: new CueStream() };
     let channel: Channel = "write";
-    const pass = (from: Channel, pieces: CuePiece[]) => {
+    /** Moving on to another part finishes the one before. */
+    const finish = (part: Channel) => {
+      if (part === "note") endNote();
+      else pass(part, cues[part].flush());
+    };
+    const pass = (from: Spoken, pieces: CuePiece[]) => {
       for (const piece of pieces) {
         if ("text" in piece) {
           wrote = true;
@@ -123,15 +160,15 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
     };
     const take = (parts: { channel: Channel; text: string }[]) => {
       for (const part of parts) {
-        // Moving on to the other part finishes the one before.
-        if (part.channel !== channel) pass(channel, cues[channel].flush());
+        if (part.channel !== channel) finish(channel);
         channel = part.channel;
-        pass(channel, cues[channel].push(part.text));
+        if (channel === "note") note(part.text);
+        else pass(channel, cues[channel].push(part.text));
       }
     };
     const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => take(reply.push(t)) });
     take(reply.flush());
-    pass(channel, cues[channel].flush());
+    finish(channel);
     if (!toolCalls.length) return;
     messages.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
     for (const call of toolCalls) {
@@ -245,7 +282,8 @@ Who you are teaching: ${lesson.audience}. Treat them as capable: brisk and warm,
 
 How you reply: you talk and write at once, like a teacher at the board. Every reply has two parts, in this order, each on its own line:
 SAY: what you say aloud. A few words, at most about twelve, that react and steer: "Nice, that's half of it." "Hmm, look at the sign again." "Watch this wheel [[wheel 0.9 0]]." Never explain here, never read out maths, and never repeat what you write.
-WRITE: what appears in the chat: the explanation and the question, in one to three short sentences. It must make sense on its own, without the voice. Maths as inline TeX between single dollar signs, like $3x^2$. No markdown: no asterisks, lists, headings or bold.
+WRITE: what appears in the chat: the explanation and the question, in one to three short sentences. It must make sense on its own, without the voice. Maths as inline TeX between single dollar signs, like $3x^2$; close every one you open, numbers too ($0.17$), and never use $ for anything else. No markdown: no asterisks, lists, headings or bold.
+NOTE: a line for the learner's board, so the pieces they collect stay in front of them. Add one whenever the learner has just got a piece right (a derivative, a substitution, a partial result: "$\\partial Q/\\partial x = 3x^2$") or needed a fact to go on ("$dA = r\\,dr\\,d\\theta$ in polar"). Leave it out for questions, chat and wrong answers. An equation or a few words, not an explanation. At most two NOTE lines in a reply, each on its own line, after WRITE. Never note the answer to the current step or anything that gives it away, and never repeat what the board already has.
 
 How to teach:
 - Be Socratic: one short question or nudge at a time, so the learner does the thinking. Build on what they just said.
@@ -253,12 +291,16 @@ How to teach:
 - Praise only what is right. A reply that doesn't answer your question (a typo, "yes", "ok", "idk", a guess at something else) is not progress: ask again more simply, or offer a smaller step. Never answer your own question for them.
 - When they push back ("just tell me", "this is boring"), acknowledge it in a few words and make the next step smaller and quicker. Don't hand over the working.
 - Prefer doing to telling. When the learner could see something for themselves, set one small hands-on task with ask_in_scene and say what to notice. The lesson tells you when they have done it, in a line starting "(In the scene)".
+- The learner can also move things in the scene with their own hands: drag paddle wheels, drag the knob on C to change the radius, drag the walker along C (the scene below says what they can drag now). Lines starting "(In the scene)" tell you what they did and what it showed; build on it ("you moved the wheel outward: what happened to its spin?").
+- The scene has name tags on what this step is about (listed below). Call things by those names.
 - Teach at the board: when you mention something in the scene, mark it as you say it (see "Pointing at the scene").
 - Stay inside the current step. Don't teach, ask about or work through later steps; the lesson moves on once this step's answer is in. When the learner has it, tell them to ${HOW_TO_ANSWER[step.answer.kind]}.
 - The lesson checks answers to the step and tells the learner. Answers to your own smaller questions you check yourself, and say plainly when one is wrong.
 - Trust the scene over the learner's report. If they say they did something the scene below doesn't show, tell them kindly it hasn't happened yet and how to do it.
 - A task waiting in the scene stays until it is done: build on it, never contradict it.
 - Stay on this lesson; steer back gently from anything else.
+- The learner writes maths in a maths box, so in their messages and board lines it comes as TeX between dollar signs, like $\\frac{3\\pi}{2}$, or typed plain, like 3pi/2. Both are ordinary maths: read them as written.
+- Beside the chat is the learner's board: the problem, what each solved step established, and their working on this step. They write their own lines of working there; read them, build on them, and point to them when they are lost ("look at your second line").
 - Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then offer one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
 
 Pointing at the scene:
@@ -296,9 +338,18 @@ Hints the lesson offers, gentle to strong:
 ${list(step.hints)}
 The insight to land once they get it: ${step.insight}
 Steps solved so far: ${req.solved.length ? req.solved.join(", ") : "none"}
+The board:
+${board(lesson, req)}
 ${aboutTheAnswer(req.notTheAnswer)}${stuck(req.tries ?? 0)}${guessing(lesson, req)}${closing(lesson, req)}
 The scene right now:
 ${req.scene}`;
+}
+
+/** What the learner's board shows: the results of solved steps, then this step's working. */
+function board(lesson: Lesson, req: TutorRequest) {
+  const known = lesson.steps.filter((s) => req.solved.includes(s.id)).map((s) => s.result);
+  const lines = (req.board ?? []).map((l) => `(${l.by === "learner" ? "learner" : "your note"}) ${l.text}`);
+  return `What we know:\n${known.length ? known.map((k) => `- ${k}`).join("\n") : "- nothing yet"}\nWorking on this step:\n${lines.length ? lines.map((l) => `- ${l}`).join("\n") : "- nothing written yet"}`;
 }
 
 function guessing(lesson: Lesson, req: TutorRequest) {
@@ -353,7 +404,21 @@ function parseRequest(body: unknown): TutorRequest | string {
   const provider = (b.provider as Provider | undefined) ?? "openrouter";
   const notTheAnswer = readNotTheAnswer(b.notTheAnswer);
   if (typeof notTheAnswer === "string") return notTheAnswer;
-  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, notTheAnswer, tries, nudge, provider, predicting: b.predicting === true, reflecting: b.reflecting === true };
+  const board = readBoard(b.board);
+  if (typeof board === "string") return board;
+  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, notTheAnswer, tries, nudge, provider, predicting: b.predicting === true, reflecting: b.reflecting === true, board };
+}
+
+function readBoard(v: unknown): BoardLine[] | string {
+  if (v === undefined) return [];
+  if (!Array.isArray(v) || v.length > MAX_BOARD_LINES) return `board must be a list of at most ${MAX_BOARD_LINES} lines`;
+  const lines: BoardLine[] = [];
+  for (const l of v as unknown[]) {
+    const line = l as Record<string, unknown> | null;
+    if (!line || (line.by !== "learner" && line.by !== "tutor") || typeof line.text !== "string" || line.text.length > 300) return "bad board line";
+    lines.push({ by: line.by, text: line.text });
+  }
+  return lines;
 }
 
 function readNotTheAnswer(v: unknown): NotTheAnswer | undefined | string {

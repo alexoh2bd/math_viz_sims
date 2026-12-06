@@ -61,6 +61,22 @@ describe("tutor", () => {
     expect(es).toContainEqual({ type: "action", action: { type: "highlight", target: "rim" }, cue: "highlight rim", channel: "write" });
   });
 
+  test("notes go to the board one line each, at most two a turn, without cues", async () => {
+    const { fetchFn } = fakeOpenRouter([
+      [
+        { content: "SAY: Nice.\nWRITE: Right, that's the first piece.\nNOTE: $\\partial Q/\\partial" },
+        { content: " x = 3x^2$ [[point 1 0]]\nNOTE: $P = -y^3$\nNOTE: one too many" },
+      ],
+    ]);
+    const es = await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn()));
+    expect(es.filter((e) => e.type === "note")).toEqual([
+      { type: "note", text: "$\\partial Q/\\partial x = 3x^2$" },
+      { type: "note", text: "$P = -y^3$" },
+    ]);
+    expect(replyText(es)).toBe("Right, that's the first piece.");
+    expect(es.some((e) => e.type === "action")).toBe(false);
+  });
+
   test("a cue that doesn't read is left out, and the words around it still stand", async () => {
     const { fetchFn } = fakeOpenRouter([[{ content: "Here [[teleport 1 2]] it is, out at [[point 99 0]] the edge." }]]);
     const es = await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn()));
@@ -149,6 +165,7 @@ describe("tutor", () => {
     expect((await tutor(turn({ nudge: "bored" as never }))).status).toBe(400);
     expect((await tutor(turn({ provider: "gemini" as never }))).status).toBe(400);
     expect((await tutor(turn({ notTheAnswer: { note: "hm" } as never }))).status).toBe(400);
+    expect((await tutor(turn({ board: [{ by: "teacher", text: "x" }] as never }))).status).toBe(400);
     expect((await tutor(turn({ provider: "chatgpt" }))).status).toBe(503);
     expect((await createTutor({ models: {} })(turn())).status).toBe(503);
   });
@@ -175,6 +192,13 @@ describe("the tutor's instructions", () => {
     expect(p).toContain("most likely answers your own question");
     expect(p).toContain("known mistake: That's dQ/dx.");
     expect(p).not.toContain("marked it wrong");
+  });
+
+  test("show the board: what solved steps established and the working on this step", () => {
+    const p = systemPrompt(cubicSwirl, turn({ board: [{ by: "learner", text: "dQ/dx = 3x^2" }, { by: "tutor", text: "$P = -y^3$" }] }));
+    expect(p).toContain(`What we know:\n- ${cubicSwirl.steps[0]!.result}`);
+    expect(p).toContain("Working on this step:\n- (learner) dQ/dx = 3x^2\n- (your note) $P = -y^3$");
+    expect(systemPrompt(cubicSwirl, turn({ step: 0, solved: [] }))).toContain("What we know:\n- nothing yet\nWorking on this step:\n- nothing written yet");
   });
 
   test("point the learner to where this step's answer goes", () => {
