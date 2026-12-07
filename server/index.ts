@@ -60,14 +60,31 @@ app.post("/api/sessions", async (c) => {
   return c.json({ id });
 });
 
+const MAX_BATCH = 200;
+
 app.post("/api/sessions/:id/events", async (c) => {
   const id = c.req.param("id");
   if (!db.prepare("SELECT 1 FROM sessions WHERE id = ?").get(id)) return c.json({ error: "no such session" }, 404);
-  const body = await c.req.json<{ kind?: unknown; payload?: unknown }>().catch(() => ({}) as Record<string, unknown>);
-  if (typeof body.kind !== "string") return c.json({ error: "kind is required" }, 400);
-  db.prepare("INSERT INTO events (session_id, at, kind, payload) VALUES (?, ?, ?, ?)").run(
-    id, new Date().toISOString(), body.kind, JSON.stringify(body.payload ?? {}),
-  );
+  // One event, or a batch: { events: [{ kind, payload, ago }] }, ago being how many ms before now it happened.
+  const body = await c.req.json<{ kind?: unknown; payload?: unknown; events?: unknown }>().catch(() => ({}) as Record<string, unknown>);
+  const events: Record<string, unknown>[] = Array.isArray(body.events) ? (body.events as Record<string, unknown>[]) : [body];
+  if (!events.length || events.length > MAX_BATCH || events.some((e) => typeof e?.kind !== "string")) {
+    return c.json({ error: `kind is required, for 1 to ${MAX_BATCH} events` }, 400);
+  }
+  const now = Date.now();
+  const insert = db.prepare("INSERT INTO events (session_id, at, kind, payload) VALUES (?, ?, ?, ?)");
+  db.exec("BEGIN");
+  try {
+    for (const e of events) {
+      // A client may say an event is older than now, by at most a minute; never newer.
+      const ago = typeof e.ago === "number" && Number.isFinite(e.ago) ? Math.min(60_000, Math.max(0, e.ago)) : 0;
+      insert.run(id, new Date(now - ago).toISOString(), e.kind as string, JSON.stringify(e.payload ?? {}));
+    }
+    db.exec("COMMIT");
+  } catch (err) {
+    db.exec("ROLLBACK");
+    throw err;
+  }
   return c.json({ ok: true });
 });
 

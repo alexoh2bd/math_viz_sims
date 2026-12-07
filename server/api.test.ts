@@ -215,7 +215,8 @@ describe("classes", () => {
   it("lists the lessons a teacher can assign", async () => {
     const lessons = (await browser().get("/lessons")).body as { id: string; steps: unknown[] }[];
     expect(lessons.map((l) => [l.id, l.steps.length])).toEqual([
-      ["cubic-swirl", 5], ["area-walk", 6], ["river-shear", 5], ["saddle-hill", 5], ["best-circle", 5], ["whirlpool-core", 6],
+      ["island-hike", 6], ["water-bowl", 5], ["ice-cream", 5], ["saddle-hill", 5], ["cubic-swirl", 5], ["area-walk", 6], ["best-circle", 5],
+      ["whirlpool-core", 6], ["river-shear", 5], ["rising-air", 6], ["tent-canvas", 5], ["net-flux", 5], ["stokes-hoop", 5], ["warm-ball", 5],
     ]);
   });
 });

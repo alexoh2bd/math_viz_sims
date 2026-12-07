@@ -6,7 +6,7 @@
   <title>Math Viz Sims</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&family=Geist+Mono:wght@400;500&display=swap" media="print" onload="this.media='all'">
   <link rel="stylesheet" href="/src/styles.css">
 </head>
 <body>
@@ -41,6 +41,7 @@
             </div>
           </div>
           <button type="button" class="icon-btn" id="hint" aria-label="Get a hint" data-tip="Hint"></button>
+          <button type="button" class="icon-btn" id="explain" aria-label="Explain this step" data-tip="Explain" hidden></button>
           <button type="button" class="icon-btn mic" id="mic" aria-label="Speak" data-tip="Speak"></button>
           <button type="submit" class="send" id="send" aria-label="Check answer"></button>
         </form>

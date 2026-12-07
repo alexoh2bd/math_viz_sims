@@ -7,7 +7,7 @@
 
 import { randomUUID } from "node:crypto";
 import { checkAnswer } from "../shared/answer.ts";
-import type { SceneState } from "../shared/lesson.ts";
+import type { FieldState as SceneState } from "../shared/scenes/field.ts";
 import { cubicSwirl as lesson } from "../shared/lessons/cubic-swirl.ts";
 import { hashPassword } from "./auth.ts";
 import { openDb } from "./db.ts";

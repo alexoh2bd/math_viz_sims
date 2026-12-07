@@ -27,6 +27,8 @@ export type StudentStep = {
   attempts: number;
   wrong: number;
   hints: number;
+  /** Opened the step's textbook-style explanation. */
+  explained: boolean;
   /** Active time on the step until solved; see IDLE_CAP_MS. */
   seconds: number;
 };
@@ -69,6 +71,8 @@ export type StepSummary = {
   studentsUsingHints: number;
   /** Students who needed help on the step; see neededHelp. */
   neededHelp: number;
+  /** Students who opened the step's explanation. */
+  studentsExplained: number;
   wrong: number;
   /** Most students first. */
   mistakes: MistakeGroup[];
@@ -121,7 +125,7 @@ function identifyMistake(step: Step, input: string, shownFeedback: string | null
   if (a.kind === "choice") {
     const option = a.options.find((o) => o.id === input);
     if (option) return { mistake: option.mistake ?? `Picks “${option.label}”`, feedback: option.feedback ?? null };
-  } else if (a.kind === "expression" || a.kind === "number") {
+  } else if (a.kind === "expression" || a.kind === "number" || a.kind === "vector") {
     const m = a.misconceptions?.find((x) => x.feedback === shownFeedback);
     if (m) return { mistake: m.mistake, feedback: m.feedback };
   }
@@ -135,7 +139,7 @@ type Tally = StudentStep & { wrongInputs: WrongInput[]; questions: { text: strin
 
 function tallyStudent(lesson: Lesson, events: LoggedEvent[]): { tallies: Map<string, Tally>; lastActive: string | null } {
   const tallies = new Map<string, Tally>(
-    lesson.steps.map((s) => [s.id, { status: "not_started", attempts: 0, wrong: 0, hints: 0, seconds: 0, wrongInputs: [], questions: [] }]),
+    lesson.steps.map((s) => [s.id, { status: "not_started", attempts: 0, wrong: 0, hints: 0, explained: false, seconds: 0, wrongInputs: [], questions: [] }]),
   );
   const open = (stepId: string | null) => {
     const t = stepId ? tallies.get(stepId) : undefined;
@@ -177,6 +181,8 @@ function tallyStudent(lesson: Lesson, events: LoggedEvent[]): { tallies: Map<str
       if (text) t.questions.push({ text: learnerTex(text), at: e.at });
     } else if (e.kind === "hint") {
       t.hints++;
+    } else if (e.kind === "explain") {
+      t.explained = true;
     } else if (e.kind === "step_solved") {
       t.status = "solved";
     }
@@ -249,6 +255,7 @@ export function buildReport(lesson: Lesson, students: ReportStudent[], events: L
       hints: cells.reduce((n, c) => n + c.t.hints, 0),
       studentsUsingHints: cells.filter((c) => c.t.hints > 0).length,
       neededHelp: cells.filter((c) => neededHelp(c.t)).length,
+      studentsExplained: cells.filter((c) => c.t.explained).length,
       wrong: cells.reduce((n, c) => n + c.t.wrong, 0),
       mistakes: groupMistakes(students, cells.flatMap((c) => c.t.wrongInputs.map((w) => ({ studentId: c.student.id, ...w })))),
       questions: cells
@@ -268,7 +275,7 @@ export function buildReport(lesson: Lesson, students: ReportStudent[], events: L
 
 export type ReplayItem =
   | { kind: "step"; at: string; index: number; title: string }
-  | { kind: "tutor"; at: string; tone?: "hint" | "wrong" | "right"; text: string[] }
+  | { kind: "tutor"; at: string; tone?: "hint" | "wrong" | "right" | "explain"; text: string[] }
   /** What the learner said, picked or did; their maths is inline TeX. */
   | { kind: "learner"; at: string; text: string }
   /** A line put on the learner's board: one they wrote, or a note of the tutor's. Inline TeX. */
@@ -351,6 +358,9 @@ export function buildReplay(lesson: Lesson, events: LoggedEvent[]): ReplaySessio
         if (hint) add({ kind: "tutor", at: e.at, tone: "hint", text: [hint] });
         break;
       }
+      case "explain":
+        if (step.explain) add({ kind: "tutor", at: e.at, tone: "explain", text: step.explain.split(/\n\n+/) });
+        break;
       case "step_solved": {
         const guessed = step.predict?.options.find((o) => o.id === guesses.get(e.sessionId)?.get(step.id));
         add({ kind: "tutor", at: e.at, tone: "right", text: [...(guessed ? [guessed.reveal] : []), step.insight] });

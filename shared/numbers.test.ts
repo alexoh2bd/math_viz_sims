@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { fixed } from "./numbers.ts";
 import { circulationAlongCircle } from "./fieldmath.ts";
+import type { LessonOfKind } from "./lesson.ts";
 import { lessons } from "./lessons/index.ts";
 
 describe("numbers for showing", () => {
@@ -17,7 +18,7 @@ describe("numbers for showing", () => {
   });
 
   it("shows a lap of the saddle, and of the best circle at its widest, as 0", () => {
-    expect(fixed(circulationAlongCircle(lessons["saddle-hill"]!.field, 1).at(-1)!, 3)).toBe("0.000");
-    expect(fixed(circulationAlongCircle(lessons["best-circle"]!.field, Math.SQRT2).at(-1)!, 3)).toBe("0.000");
+    expect(fixed(circulationAlongCircle((lessons["saddle-hill"] as LessonOfKind<"field">).scene.field, 1).at(-1)!, 3)).toBe("0.000");
+    expect(fixed(circulationAlongCircle((lessons["best-circle"] as LessonOfKind<"field">).scene.field, Math.SQRT2).at(-1)!, 3)).toBe("0.000");
   });
 });

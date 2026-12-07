@@ -2,7 +2,8 @@ import { describe, expect, test } from "vitest";
 import { cubicSwirl } from "../shared/lessons/cubic-swirl.ts";
 import { createChatGptModel } from "./chatgpt-model.ts";
 import { createOpenRouterModel } from "./openrouter.ts";
-import { createTutor, systemPrompt, toTask, type TutorEvent, type TutorRequest } from "./tutor.ts";
+import { parseCue } from "../shared/cues.ts";
+import { createTutor, systemPrompt, toolsFor, toTask, type TutorEvent, type TutorRequest } from "./tutor.ts";
 
 /** An OpenRouter stand-in: each call returns the next scripted stream of deltas, and records what it was sent. */
 function fakeOpenRouter(rounds: object[][]) {
@@ -227,5 +228,32 @@ describe("scene tasks from the tutor", () => {
     expect(toTask(cubicSwirl, '{"prompt":"x","kind":"rings","min":10,"max":4}')).toMatch(/bounds/);
     expect(toTask(cubicSwirl, '{"prompt":"Fly","kind":"teleport"}')).toMatch(/kind must be/);
     expect(toTask(cubicSwirl, '{"kind":"walk"}')).toMatch(/prompt/);
+  });
+});
+
+describe("other kinds of scene", () => {
+  test("the island's tutor moves the hiker and turns it through cues, and sets tasks there", async () => {
+    const { islandHike } = await import("../shared/lessons/island-hike.ts");
+    expect(parseCue(islandHike, "move_hiker 0.5 -1")).toEqual({ type: "setPoint", x: 0.5, y: -1 });
+    expect(parseCue(islandHike, "move_hiker 9 0")).toMatch(/within/);
+    expect(parseCue(islandHike, "set_heading -90")).toEqual({ type: "setHeading", degrees: 270 });
+    expect(parseCue(islandHike, "highlight gradient")).toEqual({ type: "highlight", target: "gradient" });
+    expect(typeof parseCue(islandHike, "radius 1")).toBe("string");
+    expect(toTask(islandHike, '{"prompt":"Walk to the summit","kind":"move","x":0,"y":0,"max":0.2}')).toEqual({ prompt: "Walk to the summit", kind: "move", min: 0, max: 0.2, x: 0, y: 0 });
+    expect(toTask(islandHike, '{"prompt":"Face west","kind":"heading","min":170,"max":190}')).toEqual({ prompt: "Face west", kind: "heading", min: 170, max: 190 });
+    expect(toTask(islandHike, '{"prompt":"x","kind":"wheel"}')).toMatch(/kind must be one of move, heading, rain/);
+    expect(toolsFor(islandHike).map((t) => t.function.name)).toEqual(["ask_in_scene"]);
+    const prompt = systemPrompt(islandHike, turn({ lessonId: "island-hike", solved: [], step: 0 }));
+    expect(prompt).toContain("[[move_hiker x y]]");
+    expect(prompt).not.toContain("name tags");
+  });
+
+  test("the bowl's tutor moves the skewer and sweeps through cues", async () => {
+    const { waterBowl } = await import("../shared/lessons/bowl.ts");
+    expect(parseCue(waterBowl, "set_skewer 1.5")).toMatchObject({ type: "setSkewer" });
+    expect(parseCue(waterBowl, "set_sweep 2")).toMatch(/between 0 and 1/);
+    expect(parseCue(waterBowl, "set_param 2")).toEqual({ type: "setParam", value: 2 });
+    expect(toTask(waterBowl, '{"prompt":"Push the straw out to the edge","kind":"skewer","min":1.9}')).toEqual({ prompt: "Push the straw out to the edge", kind: "skewer", min: 1.9, max: 2.6 });
+    expect(systemPrompt(waterBowl, turn({ lessonId: "water-bowl", solved: [], step: 0 }))).toContain("cylindrical coordinates, integrated in the order dz dr dθ");
   });
 });

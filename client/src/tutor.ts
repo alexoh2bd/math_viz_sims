@@ -1,5 +1,5 @@
 import type { NotTheAnswer, SceneAction } from "../../shared/lesson.ts";
-import type { SceneTask } from "../../shared/tasks.ts";
+import type { SceneTask } from "../../shared/scenes/spec.ts";
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
 /** A line of working on the learner's board: theirs, or a note of the tutor's. */

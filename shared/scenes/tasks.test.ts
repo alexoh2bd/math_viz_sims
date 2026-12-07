@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { checkTask, describeChange, type SceneTask } from "./tasks.ts";
+import { checkFieldTask as checkTask, describeFieldChange as describeChange } from "./field.ts";
+import type { SceneTask } from "./spec.ts";
 
 const task = (t: Partial<SceneTask>): SceneTask => ({ prompt: "Try it", kind: "wheel", min: 0, max: 10, ...t });
 
@@ -47,5 +48,31 @@ describe("what the learner did in the scene, for the tutor", () => {
     expect(describeChange({ kind: "radius", value: 1.625 })).toBe("Set the radius of C to 1.63");
     expect(describeChange({ kind: "rings", value: 12 })).toBe("Sliced the solid into 12 rings");
     expect(describeChange({ kind: "walk_start" })).toBeNull();
+  });
+});
+
+describe("terrain tasks", () => {
+  test("a move counts near the point asked for", async () => {
+    const { checkSurfaceTask } = await import("./surface.ts");
+    const t = task({ kind: "move", min: 0, max: 0.3, x: 1, y: 1 });
+    expect(checkSurfaceTask(t, { kind: "move", x: 2, y: 1, z: 1.5 })).toBeNull();
+    expect(checkSurfaceTask(t, { kind: "move", x: 1.1, y: 0.9, z: 2.6 })).toMatch(/^Moved the hiker to \(1.10, 0.90\)/);
+  });
+
+  test("a heading range can wrap through east", async () => {
+    const { checkSurfaceTask } = await import("./surface.ts");
+    const t = task({ kind: "heading", min: 350, max: 10 });
+    expect(checkSurfaceTask(t, { kind: "heading", degrees: 5, slope: -1 })).toMatch(/θ = 5°/);
+    expect(checkSurfaceTask(t, { kind: "heading", degrees: 180, slope: 1 })).toBeNull();
+  });
+});
+
+describe("solid tasks", () => {
+  test("a skewer, a sweep and a parameter count once in range", async () => {
+    const { checkSolidTask } = await import("./solid.ts");
+    expect(checkSolidTask(task({ kind: "skewer", min: 1.9, max: 2.5 }), { kind: "skewer", u: 0, v: 2.2, hit: null })).toMatch(/misses/);
+    expect(checkSolidTask(task({ kind: "skewer", min: 1.9, max: 2.5 }), { kind: "skewer", u: 0, v: 1, hit: { lo: 1, hi: 4 } })).toBeNull();
+    expect(checkSolidTask(task({ kind: "sweep", min: 0.9, max: 1 }), { kind: "sweep", built: 1, u: 6.28 })).toMatch(/100%/);
+    expect(checkSolidTask(task({ kind: "param", min: 1.9, max: 2.1 }), { kind: "param", value: 2, volume: 6.28 })).toMatch(/volume is 6.280/);
   });
 });

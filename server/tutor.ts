@@ -1,8 +1,9 @@
-import { CUE_GUIDE, type CuePiece, CueStream, parseCue } from "../shared/cues.ts";
+import { type CuePiece, CueStream, cueGuide, parseCue } from "../shared/cues.ts";
 import { type Channel, ReplyStream } from "../shared/reply.ts";
 import type { Answer, Lesson, NotTheAnswer, SceneAction } from "../shared/lesson.ts";
 import { lessons } from "../shared/lessons/index.ts";
-import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
+import { specFor } from "../shared/scenes/index.ts";
+import type { Args, SceneTask } from "../shared/scenes/spec.ts";
 
 const MAX_ROUNDS = 3;
 const MAX_HISTORY = 40;
@@ -166,7 +167,7 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
         else pass(channel, cues[channel].push(part.text));
       }
     };
-    const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => take(reply.push(t)) });
+    const { text, toolCalls } = await model.streamChat({ system, messages, tools: toolsFor(lesson), onText: (t) => take(reply.push(t)) });
     take(reply.flush());
     finish(channel);
     if (!toolCalls.length) return;
@@ -174,7 +175,7 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
     for (const call of toolCalls) {
       const reply = (content: string) => messages.push({ role: "tool", tool_call_id: call.id, content });
       if (call.function.name !== "ask_in_scene") {
-        reply(`There is no tool called ${call.function.name}. Use the scene through cues in your text, like [[point 0.5 0]].`);
+        reply(`There is no tool called ${call.function.name}. Use the scene through cues in your text, like ${cueGuide(lesson)[0]![0]}.`);
         continue;
       }
       const task = taskSet ? "only one task at a time" : toTask(lesson, call.function.arguments);
@@ -193,24 +194,27 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
 
 // ---------- the hands-on task tool ----------
 
-const TOOLS: ChatTool[] = [
-  tool(
-    "ask_in_scene",
-    "Give the learner one small hands-on task, shown as a card over the scene; the tool it needs appears for them. " +
-      "wheel: drop a paddle wheel whose distance from the centre is between min and max. " +
-      "radius: drag the radius of C to between min and max. rings: set the number of rings to between min and max. " +
-      "walk: walk once round C (no bounds). Leave out a bound to leave that side open. " +
-      "A task is one action, done the first time it happens, so use the bounds to say where (a wheel at the centre: max 0.15; near the rim of the unit circle: min 0.85, max 1). " +
-      "For a second action, set another task after the learner has done the first.",
-    {
-      prompt: { type: "string", description: "The task as the learner reads it, at most 80 characters, e.g. \"Drop a wheel right at the centre\"." },
-      kind: { type: "string", enum: [...TASK_KINDS] },
-      min: { type: "number" },
-      max: { type: "number" },
-    },
-    ["prompt", "kind"],
-  ),
-];
+/** The tutor's one tool: a hands-on task, in the terms of the lesson's scene kind. */
+export function toolsFor(lesson: Lesson): ChatTool[] {
+  const spec = specFor(lesson);
+  return [
+    tool(
+      "ask_in_scene",
+      "Give the learner one small hands-on task, shown as a card over the scene; the tool it needs appears for them. " +
+        spec.tasks.describe(lesson as never) +
+        " A task is one action, done the first time it happens. For a second action, set another task after the learner has done the first.",
+      {
+        prompt: { type: "string", description: "The task as the learner reads it, at most 80 characters, e.g. \"Drop a wheel right at the centre\"." },
+        kind: { type: "string", enum: [...spec.tasks.kinds] },
+        min: { type: "number" },
+        max: { type: "number" },
+        x: { type: "number" },
+        y: { type: "number" },
+      },
+      ["prompt", "kind"],
+    ),
+  ];
+}
 
 function tool(name: string, description: string, properties: Record<string, object>, required = Object.keys(properties)): ChatTool {
   return { type: "function", function: { name, description, parameters: { type: "object", properties, required } } };
@@ -218,22 +222,19 @@ function tool(name: string, description: string, properties: Record<string, obje
 
 /** Checks an ask_in_scene call against the lesson. Returns the task, or why it was refused. */
 export function toTask(lesson: Lesson, rawArgs: string): SceneTask | string {
-  let a: Record<string, unknown>;
+  let a: Args;
   try {
-    a = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
+    const parsed: unknown = JSON.parse(rawArgs || "{}");
+    if (!parsed || typeof parsed !== "object") return "arguments must be an object";
+    a = parsed as Args;
   } catch {
     return "arguments were not valid JSON";
   }
+  const spec = specFor(lesson);
   const prompt = typeof a.prompt === "string" ? a.prompt.trim() : "";
   if (!prompt || prompt.length > 100) return "prompt must be a short text, at most 80 characters";
-  if (typeof a.kind !== "string" || !(TASK_KINDS as readonly string[]).includes(a.kind)) return `kind must be one of ${TASK_KINDS.join(", ")}`;
-  const kind = a.kind as SceneTask["kind"];
-  if (kind === "walk") return { prompt, kind, min: 0, max: 0 };
-  const [lo, hi] = taskRange(lesson, kind);
-  const min = a.min ?? lo, max = a.max ?? hi;
-  if (typeof min !== "number" || typeof max !== "number" || !Number.isFinite(min) || !Number.isFinite(max)) return "min and max must be numbers";
-  if (min < lo || max > hi || min > max) return `bounds must satisfy ${lo} <= min <= max <= ${Number(hi.toFixed(2))}`;
-  return { prompt, kind, min, max };
+  if (typeof a.kind !== "string" || !spec.tasks.kinds.includes(a.kind)) return `kind must be one of ${spec.tasks.kinds.join(", ")}`;
+  return spec.tasks.parse(lesson as never, a.kind, prompt, a);
 }
 
 // ---------- prompt ----------
@@ -247,6 +248,8 @@ function describeAnswer(lesson: Lesson, i: number) {
       return `$${a.target}$ (in ${a.vars.join(" and ")})`;
     case "number":
       return `${Number(a.target.toFixed(4))}`;
+    case "vector":
+      return `$\\langle ${a.target.join(", ")} \\rangle$ (in ${a.vars.join(", ")})`;
     case "scene":
       return "done in the scene, not typed";
   }
@@ -257,6 +260,7 @@ function mistakes(lesson: Lesson, i: number): string[] {
   if (a.kind === "choice") return a.options.flatMap((o) => (o.feedback ? [`"${o.label}": ${o.feedback}`] : []));
   if (a.kind === "expression") return (a.misconceptions ?? []).map((m) => `$${m.expr}$: ${m.feedback}`);
   if (a.kind === "number") return (a.misconceptions ?? []).map((m) => `${Number(m.value.toFixed(4))}: ${m.feedback}`);
+  if (a.kind === "vector") return (a.misconceptions ?? []).map((m) => `$\\langle ${m.expr.join(", ")} \\rangle$: ${m.feedback}`);
   return [];
 }
 
@@ -264,6 +268,7 @@ function mistakes(lesson: Lesson, i: number): string[] {
 const HOW_TO_ANSWER: Record<Answer["kind"], string> = {
   choice: "pick it from the options under the chat",
   expression: "type it in",
+  vector: "type it in, as $\\langle a, b, c \\rangle$",
   number: "type it in",
   scene: "do it in the scene",
 };
@@ -277,11 +282,13 @@ export function systemPrompt(lesson: Lesson, req: TutorRequest): string {
   const step = lesson.steps[req.step]!;
   const solvedNow = req.solved.includes(step.id);
   const list = (xs: string[]) => (xs.length ? xs.map((x) => `- ${x}`).join("\n") : "- none");
+  const spec = specFor(lesson);
+  const l = lesson as never;
   return `You are the tutor in an interactive maths lesson. The learner sees this chat beside a 3D scene they can rotate and use.
 Who you are teaching: ${lesson.audience}. Treat them as capable: brisk and warm, never babyish. Explain new notation in plain words the first time it comes up.
 
 How you reply: you talk and write at once, like a teacher at the board. Every reply has two parts, in this order, each on its own line:
-SAY: what you say aloud. A few words, at most about twelve, that react and steer: "Nice, that's half of it." "Hmm, look at the sign again." "Watch this wheel [[wheel 0.9 0]]." Never explain here, never read out maths, and never repeat what you write.
+SAY: what you say aloud. A few words, at most about twelve, that react and steer: "Nice, that's half of it." "Hmm, look at the sign again." "${spec.examples[0]![0]}" Never explain here, never read out maths, and never repeat what you write.
 WRITE: what appears in the chat: the explanation and the question, in one to three short sentences. It must make sense on its own, without the voice. Maths as inline TeX between single dollar signs, like $3x^2$; close every one you open, numbers too ($0.17$), and never use $ for anything else. No markdown: no asterisks, lists, headings or bold.
 NOTE: a line for the learner's board, so the pieces they collect stay in front of them. Add one whenever the learner has just got a piece right (a derivative, a substitution, a partial result: "$\\partial Q/\\partial x = 3x^2$") or needed a fact to go on ("$dA = r\\,dr\\,d\\theta$ in polar"). Leave it out for questions, chat and wrong answers. An equation or a few words, not an explanation. At most two NOTE lines in a reply, each on its own line, after WRITE. Never note the answer to the current step or anything that gives it away, and never repeat what the board already has.
 
@@ -291,8 +298,8 @@ How to teach:
 - Praise only what is right. A reply that doesn't answer your question (a typo, "yes", "ok", "idk", a guess at something else) is not progress: ask again more simply, or offer a smaller step. Never answer your own question for them.
 - When they push back ("just tell me", "this is boring"), acknowledge it in a few words and make the next step smaller and quicker. Don't hand over the working.
 - Prefer doing to telling. When the learner could see something for themselves, set one small hands-on task with ask_in_scene and say what to notice. The lesson tells you when they have done it, in a line starting "(In the scene)".
-- The learner can also move things in the scene with their own hands: drag paddle wheels, drag the knob on C to change the radius, drag the walker along C (the scene below says what they can drag now). Lines starting "(In the scene)" tell you what they did and what it showed; build on it ("you moved the wheel outward: what happened to its spin?").
-- The scene has name tags on what this step is about (listed below). Call things by those names.
+- The learner can also move things in the scene with their own hands: ${spec.hands(l)}. Lines starting "(In the scene)" tell you what they did and what it showed; build on it ("you moved that outward: what happened?").
+${lesson.scene.kind === "field" ? "- The scene has name tags on what this step is about (listed below). Call things by those names.\n" : ""}- Tie the maths to the real situation in the problem when it helps the learner picture it.
 - Teach at the board: when you mention something in the scene, mark it as you say it (see "Pointing at the scene").
 - Stay inside the current step. Don't teach, ask about or work through later steps; the lesson moves on once this step's answer is in. When the learner has it, tell them to ${HOW_TO_ANSWER[step.answer.kind]}.
 - The lesson checks answers to the step and tells the learner. Answers to your own smaller questions you check yourself, and say plainly when one is wrong.
@@ -304,26 +311,22 @@ How to teach:
 - Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then offer one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
 
 Pointing at the scene:
-Put a cue in double square brackets in your SAY line, right after the words it illustrates. The learner never sees or hears the cue; the mark appears in the scene as your voice reaches that spot, so "this arrow [[vector 0.8 0]]" lands on "this arrow".
-${CUE_GUIDE.map(([use, what]) => `- ${use}: ${what}`).join("\n")}
+Put a cue in double square brackets in your SAY line, right after the words it illustrates. The learner never sees or hears the cue; the mark appears in the scene as your voice reaches that spot, so "${spec.examples[0]![0]}" lands on the words before the cue.
+${cueGuide(lesson).map(([use, what]) => `- ${use}: ${what}`).join("\n")}
 How to use them:
 - Mark what you are talking about, and only that: usually one cue, at most three in a reply.
-- Let the words carry it: "this arrow", "out here", "follow it round". Never describe your marks ("I've drawn a ring").
-- Coordinates are the maths ones: x and y on the plane, each within ±${lesson.extent}. C is the circle centred at the origin with the radius shown below, travelled counterclockwise; angle 0 is the +x axis, 90 the +y axis.
+- Let the words carry it: "this one", "out here", "follow it round". Never describe your marks ("I've drawn a ring").
+- ${spec.pointing(l)}
 - Your marks fade when the learner acts and when you reply again; mark something again to refer back to it.
 - A mark never gives the answer away: don't label the thing they are asked to find.
 - Marks are you showing. When the learner could find it out by doing it, set a task with ask_in_scene instead.
 For example:
-SAY: Look at this one [[vector 0.8 0]].
-WRITE: That's the field at the point marked. Which way would it push you if you stood there?
-Or:
-SAY: Walk with me from here [[trace 0 90]].
-WRITE: Follow $C$ counterclockwise from the $x$-axis. Is the field helping you along, or fighting you?
+${spec.examples.map(([say, write]) => `SAY: ${say}\nWRITE: ${write}`).join("\nOr:\n")}
 
 Lesson: ${lesson.title}
 Problem: ${lesson.problem}
-The field is $\\mathbf F = ${lesson.field.tex}$, with curl $\\partial Q/\\partial x - \\partial P/\\partial y$.
-In the scene x and y lie on the plane and z is height; the curl solid's height is curl × ${lesson.heightScale}.
+Topic: ${lesson.topic} (section ${lesson.section} of a standard calculus course)
+${spec.context(l)}
 
 The steps:
 ${lesson.steps.map((s, i) => `${i + 1}. ${s.title}: ${s.goal}`).join("\n")}
@@ -336,7 +339,7 @@ Common mistakes and what to say:
 ${list(mistakes(lesson, req.step))}
 Hints the lesson offers, gentle to strong:
 ${list(step.hints)}
-The insight to land once they get it: ${step.insight}
+The insight to land once they get it: ${step.insight}${step.explain ? `\nThe textbook explanation the learner can open (use its ideas and words): ${step.explain}` : ""}
 Steps solved so far: ${req.solved.length ? req.solved.join(", ") : "none"}
 The board:
 ${board(lesson, req)}

@@ -1,12 +1,14 @@
-import type { Lesson } from "../lesson.ts";
+import type { LessonOfKind } from "../lesson.ts";
 
 /** How strongly the field turns at distance r from the centre: counter-clockwise inside r = √2, clockwise outside. */
 const turn = (x: number, y: number) => 2 - x * x - y * y;
 
-export const bestCircle: Lesson = {
+export const bestCircle: LessonOfKind<"field"> = {
   id: "best-circle",
   title: "The circle with the most circulation",
   topic: "Green's theorem",
+  section: "16.4",
+  hook: "A swirl that turns back far out: which loop catches the most of it?",
   audience:
     "a talented high-school student: confident with single-variable calculus (including finding a maximum), but partial derivatives, vector fields and double integrals are probably new",
   intro: "This swirl slows down and turns back further out. Which circle catches the most of it?",
@@ -24,15 +26,18 @@ export const bestCircle: Lesson = {
   ],
   problem:
     "Near the centre, $\\mathbf F = \\left(-y(2 - x^2 - y^2),\\ x(2 - x^2 - y^2)\\right)$ swirls counter-clockwise; far out it turns back. Of all circles $C$ centred at the origin, which has the largest circulation $\\oint_C \\mathbf F \\cdot d\\mathbf r$, and how big is it?",
-  field: {
-    P: (x, y) => -y * turn(x, y),
-    Q: (x, y) => x * turn(x, y),
-    tex: "\\left(-y(2 - x^2 - y^2),\\ x(2 - x^2 - y^2)\\right)",
+  scene: {
+    kind: "field",
+    field: {
+      P: (x, y) => -y * turn(x, y),
+      Q: (x, y) => x * turn(x, y),
+      tex: "\\left(-y(2 - x^2 - y^2),\\ x(2 - x^2 - y^2)\\right)",
+    },
+    surface: "the dome",
+    region: { radius: 1, radiusRange: [0.4, 1.6] },
+    heightScale: 0.25,
+    extent: 2,
   },
-  surface: "the dome",
-  region: { radius: 1, radiusRange: [0.4, 1.6] },
-  heightScale: 0.25,
-  extent: 2,
   steps: [
     {
       id: "spin",

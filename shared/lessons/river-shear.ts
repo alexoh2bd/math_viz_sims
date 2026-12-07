@@ -1,12 +1,14 @@
-import type { Lesson } from "../lesson.ts";
+import type { LessonOfKind } from "../lesson.ts";
 
 /** Water speed: fastest (3) along the line y = 1, slower to either side. */
 const speed = (y: number) => 3 - (y - 1) ** 2 / 4;
 
-export const riverShear: Lesson = {
+export const riverShear: LessonOfKind<"field"> = {
   id: "river-shear",
   title: "Can a straight river spin a wheel?",
   topic: "Curl",
+  section: "16.5",
+  hook: "Every current in a straight river points downstream. Can it still spin a paddle wheel?",
   audience:
     "a talented high-school student: confident with single-variable calculus, but partial derivatives, vector fields and line integrals are probably new",
   intro: "Every arrow points straight ahead. Can this river turn a wheel?",
@@ -24,15 +26,18 @@ export const riverShear: Lesson = {
   ],
   problem:
     "A river flows to the right, fastest along the line $y = 1$: $\\mathbf F = \\left(3 - \\tfrac{(y-1)^2}{4},\\ 0\\right)$. Every arrow points straight ahead. Can it turn a paddle wheel, and what is its circulation counter-clockwise round the unit circle $C$?",
-  field: {
-    P: (_x, y) => speed(y),
-    Q: () => 0,
-    tex: "\\left(3 - \\tfrac{(y-1)^2}{4},\\ 0\\right)",
+  scene: {
+    kind: "field",
+    field: {
+      P: (_x, y) => speed(y),
+      Q: () => 0,
+      tex: "\\left(3 - \\tfrac{(y-1)^2}{4},\\ 0\\right)",
+    },
+    surface: "the tilted plane",
+    region: { radius: 1, radiusRange: [0.4, 2] },
+    heightScale: 0.6,
+    extent: 2.5,
   },
-  surface: "the tilted plane",
-  region: { radius: 1, radiusRange: [0.4, 2] },
-  heightScale: 0.6,
-  extent: 2.5,
   steps: [
     {
       id: "spin",

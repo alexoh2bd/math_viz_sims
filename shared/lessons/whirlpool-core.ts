@@ -1,12 +1,14 @@
-import type { Lesson } from "../lesson.ts";
+import type { LessonOfKind } from "../lesson.ts";
 
 /** The size of the whirlpool's core: the field is (−y, x)/(x² + y² + CORE). */
 const CORE = 0.0025;
 
-export const whirlpoolCore: Lesson = {
+export const whirlpoolCore: LessonOfKind<"field"> = {
   id: "whirlpool-core",
   title: "Where does a whirlpool keep its twist?",
   topic: "Green's theorem",
+  section: "16.4",
+  hook: "A whirlpool spins round its plughole. Where is its twist really kept?",
   audience:
     "a talented high-school student: confident with single-variable calculus (including the quotient rule), but partial derivatives, vector fields and line integrals are probably new",
   intro: "A whirlpool. Let's find where its twist is.",
@@ -24,15 +26,18 @@ export const whirlpoolCore: Lesson = {
   ],
   problem:
     "Water swirls round a plughole, faster near the middle: $\\mathbf F = \\dfrac{(-y,\\ x)}{x^2 + y^2 + 0.0025}$. Find its circulation counter-clockwise round the unit circle $C$, and find where its twist is.",
-  field: {
-    P: (x, y) => -y / (x * x + y * y + CORE),
-    Q: (x, y) => x / (x * x + y * y + CORE),
-    tex: "\\dfrac{(-y,\\ x)}{x^2 + y^2 + 0.0025}",
+  scene: {
+    kind: "field",
+    field: {
+      P: (x, y) => -y / (x * x + y * y + CORE),
+      Q: (x, y) => x / (x * x + y * y + CORE),
+      tex: "\\dfrac{(-y,\\ x)}{x^2 + y^2 + 0.0025}",
+    },
+    surface: "the needle",
+    region: { radius: 1, radiusRange: [0.4, 2] },
+    heightScale: 0.0025,
+    extent: 2.5,
   },
-  surface: "the needle",
-  region: { radius: 1, radiusRange: [0.4, 2] },
-  heightScale: 0.0025,
-  extent: 2.5,
   steps: [
     {
       id: "spin",

@@ -1,10 +1,10 @@
-// Home, at /: sign in (or sign up from a join link), then a student's lessons
-// from their classes; teachers go on to their dashboard.
+// Home, at /: the lesson catalog, open to anyone. Signed in, a student also
+// sees their classes' lessons; teachers go on to their dashboard.
 //
 // A join link is /?join=CODE: after signing in, you're in the class.
 
 import { ArrowRight, LogOut } from "lucide";
-import type { Assignment } from "../../server/classes.ts";
+import type { Assignment, CatalogLesson } from "../../server/classes.ts";
 import { api, authPage, brand, button, el, icon, me, showFailure, signOut, type User } from "./account.ts";
 
 const root = document.getElementById("root")!;
@@ -15,6 +15,10 @@ const lessonUrl = (id: string) => `/lesson.html?id=${encodeURIComponent(id)}`;
 async function start() {
   const user = await me();
   const code = params.get("join");
+  if (!user && !code) {
+    await renderCatalog();
+    return;
+  }
   if (!user) {
     const cls = code ? await api<{ className: string; teacher: string }>("GET", `/join/${encodeURIComponent(code)}`).catch(() => null) : null;
     const joining = cls ? `Join ${cls.className}` : null;
@@ -47,11 +51,71 @@ async function start() {
   await renderHome(user, notice);
 }
 
-/** For a demo without an account: the lesson, played anonymously. */
+/** Back from the sign-in form to the lessons, which need no account. */
 function tryLink() {
-  const a = el("a", "link", "Try a lesson without an account");
-  a.href = "/lesson.html";
+  const a = el("a", "link", "Browse the lessons without an account");
+  a.href = "/";
   return el("p", "muted try", a);
+}
+
+/** Stewart's chapter titles (Early Transcendentals), for grouping by section. */
+const CHAPTERS: Record<string, string> = {
+  "12": "Vectors and the Geometry of Space",
+  "13": "Vector Functions",
+  "14": "Partial Derivatives",
+  "15": "Multiple Integrals",
+  "16": "Vector Calculus",
+};
+
+const bySection = (a: CatalogLesson, b: CatalogLesson) => a.section.localeCompare(b.section, undefined, { numeric: true });
+
+/** Every lesson, grouped by chapter, in textbook order. */
+async function catalog(): Promise<HTMLElement[]> {
+  const all = (await api<CatalogLesson[]>("GET", "/lessons")).sort(bySection);
+  const chapters = [...new Set(all.map((l) => l.section.split(".")[0]!))];
+  return chapters.map((ch) =>
+    el(
+      "section", "class",
+      el("div", "class-label", el("b", "", `Chapter ${ch}`), el("span", "muted", CHAPTERS[ch] ?? "")),
+      ...all
+        .filter((l) => l.section.split(".")[0] === ch)
+        .map((l) => {
+          const link = el(
+            "a", "lesson entry",
+            el("span", "sec", l.section),
+            el("span", "entry-text", el("span", "lesson-title", l.title), el("span", "hook muted", l.hook)),
+            icon(ArrowRight),
+          );
+          link.href = lessonUrl(l.id);
+          return link;
+        }),
+    ),
+  );
+}
+
+async function renderCatalog() {
+  const signIn = el("button", "btn btn-ghost", "Sign in");
+  signIn.type = "button";
+  signIn.addEventListener("click", () =>
+    root.replaceChildren(
+      authPage({
+        role: "student",
+        mode: "signin",
+        signin: { title: "Sign in to your lessons" },
+        signup: { title: "Create your account", sub: "Then join your class with the code your teacher gave you." },
+        onDone: () => start().catch((err: unknown) => showFailure(root, err)),
+        footer: tryLink(),
+      }),
+    ),
+  );
+  root.replaceChildren(
+    el("header", "topbar", brand(), signIn),
+    el(
+      "main", "home",
+      el("div", "intro", el("h1", "", "See multivariable calculus in 3D"), el("p", "muted", "Short lessons that follow Stewart's Calculus. Each one starts from a real situation you can turn, slice and measure. No account needed.")),
+      ...(await catalog()),
+    ),
+  );
 }
 
 async function renderHome(user: User, notice: string | null) {
@@ -90,6 +154,8 @@ async function renderHome(user: User, notice: string | null) {
       "main", "home",
       ...(notice ? [el("p", "notice", notice)] : []),
       ...(classes.length ? classes : [el("div", "empty", el("b", "", "Join your class"), el("p", "muted", "Enter the code your teacher gave you."))]),
+      el("h2", "all-lessons muted", "All lessons"),
+      ...(await catalog()),
       joinForm(user),
     ),
   );

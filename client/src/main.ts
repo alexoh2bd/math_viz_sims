@@ -1,12 +1,12 @@
-import { ArrowRight, ArrowUp, Box, Check, ChevronLeft, createElement, Disc3, Eraser, Eye, EyeClosed, Fan, Footprints, Hand, type IconNode, Lightbulb, Mic as MicIcon, NotebookPen, RectangleHorizontal, RotateCcw, Ruler, Square, Volume2, VolumeOff, X } from "lucide";
+import { ArrowRight, ArrowUp, BookOpen, Box, Check, ChevronLeft, createElement, Eye, EyeClosed, Hand, type IconNode, Lightbulb, Mic as MicIcon, NotebookPen, RectangleHorizontal, RotateCcw, Square, Volume2, VolumeOff, X } from "lucide";
 import { checkAnswer, typedChoice } from "../../shared/answer.ts";
-import type { CheckResult, Layer, NotTheAnswer, Readout, SceneAction, SceneChange, Step, Tool, View } from "../../shared/lesson.ts";
+import type { CheckResult, NotTheAnswer, SceneAction, SceneChange, Step, View } from "../../shared/lesson.ts";
 import { lessons } from "../../shared/lessons/index.ts";
 import { SentenceSplitter } from "../../shared/sentences.ts";
 import { learnerTex } from "../../shared/maths.ts";
 import { spokenToMath } from "../../shared/spoken-math.ts";
-import { fixed } from "../../shared/numbers.ts";
-import { checkTask, describeChange, type SceneTask, TASK_TOOL, type TaskKind } from "../../shared/tasks.ts";
+import { specFor } from "../../shared/scenes/index.ts";
+import type { SceneTask } from "../../shared/scenes/spec.ts";
 import { me, type User } from "./account.ts";
 import { Board } from "./board.ts";
 import { mountModelSwitch } from "./chatgpt.ts";
@@ -15,7 +15,8 @@ import { type InputMode, MathInput } from "./math-input.ts";
 import { Mic, type MicState } from "./mic.ts";
 import { Mascot } from "./mascot.ts";
 import { Panes } from "./panes.ts";
-import { MathScene } from "./scene.ts";
+import type { ToolUI } from "./scenes/base.ts";
+import { createScene } from "./scenes/index.ts";
 import { setTex } from "./tex.ts";
 import { Sounds } from "./sounds.ts";
 import { askTutor, type ChatLine } from "./tutor.ts";
@@ -27,6 +28,13 @@ const requested = new URLSearchParams(location.search).get("id");
 const lesson = requested && Object.hasOwn(lessons, requested) ? lessons[requested]! : Object.values(lessons)[0]!;
 /** Who is signed in, if anyone; their progress is saved and they finish back at their lessons. */
 let user: User | null = null;
+// Asked before the scene is built, so the network and the geometry overlap.
+const boot = Promise.all([
+  me().catch(() => null),
+  fetch(`/api/progress/${encodeURIComponent(lesson.id)}`)
+    .then((r) => r.json() as Promise<{ solved?: string[] }>)
+    .catch(() => ({ solved: [] as string[] })),
+]);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Which model the tutor runs on, picked in the chat header. */
@@ -39,7 +47,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children
   return e;
 }
 
-const scene = new MathScene($("stage"), lesson);
+const scene = createScene($("stage"), lesson);
+const spec = specFor(lesson);
 const log = startSession(lesson.id);
 const voice = new Voice();
 
@@ -59,7 +68,9 @@ $("boardOpen").addEventListener("click", () => panes.show("board"));
 let current = 0;
 const solved = new Set<string>();
 const hintsShown = new Map<string, number>();
-const readouts = new Set<Readout>();
+const readouts = new Set<string>();
+/** Steps whose textbook explanation the learner has opened. */
+const explained = new Set<string>();
 /** Wrong answers on the current step. */
 let tries = 0;
 /**
@@ -91,6 +102,7 @@ $("back").append(icon(ChevronLeft));
 const goLabel = el("span", "go");
 $("send").append(el("span", "ic-send", icon(ArrowUp)), goLabel);
 $("hint").append(icon(Lightbulb));
+$("explain").append(icon(BookOpen));
 
 // ---------- the conversation ----------
 
@@ -100,14 +112,15 @@ function scrollDown() {
   requestAnimationFrame(() => thread.scrollTo({ top: thread.scrollHeight }));
 }
 
-type Tone = "hint" | "wrong" | "right";
+type Tone = "hint" | "wrong" | "right" | "explain";
 const TAGS: Record<Tone, [string, IconNode]> = {
   hint: ["Hint", Lightbulb],
   wrong: ["Not quite", RotateCcw],
   right: ["Correct", Check],
+  explain: ["Explanation", BookOpen],
 };
 /** How the tag reads to the tutor model, in the conversation it sees. */
-const TAG_FOR_TUTOR: Record<Tone, string> = { hint: "Hint:", wrong: "Not quite.", right: "Correct." };
+const TAG_FOR_TUTOR: Record<Tone, string> = { hint: "Hint:", wrong: "Not quite.", right: "Correct.", explain: "(The textbook's explanation)" };
 
 /** The conversation as the tutor model sees it. */
 const history: ChatLine[] = [];
@@ -312,8 +325,8 @@ function enterStep(i: number) {
   taskTools.clear();
   scene.clearMarks();
   scene.setLayers(step.layers);
-  scene.setLabels(step.labels ?? {});
-  run(step.onEnter);
+  scene.setLabels?.(step.labels ?? {});
+  run(step.onEnter as SceneAction[] | undefined);
 
   stopTutor();
   board.setStep(i);
@@ -323,7 +336,7 @@ function enterStep(i: number) {
   const predict = guessing();
   if (predict) tutorSays(predict.prompt, { spoken: predict.say });
   else tutorSays(step.prompt, { spoken: step.intro });
-  setProbes(!predict && step.tools.includes("probe"));
+  scene.setTools(liveTools(step));
   renderComposer(step);
   renderTools(step);
   renderProgress();
@@ -336,7 +349,7 @@ function guess(step: Step, option: string) {
   log("guess", { step: step.id, guess: option });
   sounds.tick();
   tutorSays(step.prompt, { spoken: step.intro });
-  setProbes(step.tools.includes("probe"));
+  scene.setTools(liveTools(step));
   renderComposer(step);
   renderTools(step);
 }
@@ -356,7 +369,7 @@ const reply = new MathInput({
   label: "Your answer",
   vars: () => {
     const a = lesson.steps[current]!.answer;
-    return a.kind === "expression" ? a.vars : [];
+    return a.kind === "expression" || a.kind === "vector" ? a.vars : [];
   },
   submit: () => compose.requestSubmit(),
   input: () => renderSend(),
@@ -367,7 +380,7 @@ compose.prepend(reply.switchButton);
 /** Maths while the step asks for a formula or a number; words otherwise. */
 function inputModeFor(step: Step): InputMode {
   const a = step.answer;
-  return !solved.has(step.id) && !guessing() && (a.kind === "expression" || a.kind === "number") ? "maths" : "words";
+  return !solved.has(step.id) && !guessing() && (a.kind === "expression" || a.kind === "number" || a.kind === "vector") ? "maths" : "words";
 }
 
 function renderComposer(step: Step) {
@@ -386,6 +399,7 @@ function renderComposer(step: Step) {
     : predict ? "Make a guess"
     : a.kind === "expression" ? "Type the formula"
     : a.kind === "number" ? "Type a number"
+    : a.kind === "vector" ? "Type a vector, like ⟨x, 0, 1⟩"
     : a.kind === "choice" ? "Pick one, or ask"
     : "Ask a question";
   reply.placeholder = basePlaceholder;
@@ -407,7 +421,8 @@ function renderComposer(step: Step) {
   }
   if (predict) {
     for (const o of predict.options) {
-      const b = el("button", "chip", o.label);
+      const b = el("button", "chip");
+      setTex(b, o.label);
       b.type = "button";
       b.addEventListener("click", () => {
         learnerSays(o.label);
@@ -420,7 +435,8 @@ function renderComposer(step: Step) {
 
   if (a.kind === "choice") {
     for (const o of a.options) {
-      const b = el("button", "chip", o.label);
+      const b = el("button", "chip");
+      setTex(b, o.label);
       b.type = "button";
       b.dataset.option = o.id;
       b.addEventListener("click", () => {
@@ -431,7 +447,7 @@ function renderComposer(step: Step) {
       chips.append(b);
     }
   }
-  if (a.kind === "expression" || a.kind === "number") reply.focus();
+  if (a.kind === "expression" || a.kind === "number" || a.kind === "vector") reply.focus();
 }
 
 compose.addEventListener("submit", (e) => {
@@ -474,7 +490,7 @@ function send(text: string, spoken: boolean) {
     return;
   }
   const kind = step.answer.kind;
-  const answerable = !solved.has(step.id) && (kind === "expression" || kind === "number");
+  const answerable = !solved.has(step.id) && (kind === "expression" || kind === "number" || kind === "vector");
   const r = answerable ? readAnswer(step, text) : null;
   // "I think it's near the edge" picks that option as surely as the chip does.
   const option = !solved.has(step.id) && step.answer.kind === "choice" ? typedChoice(step.answer.options, text) : null;
@@ -557,7 +573,7 @@ function markSolved(step: Step) {
   voice.stop();
   stopTutor();
   sounds.right();
-  run(step.onSolved);
+  run(step.onSolved as SceneAction[] | undefined);
   renderTools(step);
   hintBtn.disabled = true;
   const at = current;
@@ -598,6 +614,39 @@ function finishLesson() {
 
 function updateHintButton(step: Step) {
   hintBtn.disabled = (hintsShown.get(step.id) ?? 0) >= step.hints.length || solved.has(step.id) || Boolean(guessing());
+  explainBtn.hidden = !step.explain;
+  explainBtn.disabled = explained.has(step.id) || Boolean(guessing());
+}
+
+const explainBtn = $<HTMLButtonElement>("explain");
+explainBtn.addEventListener("click", () => {
+  const step = lesson.steps[current]!;
+  if (!step.explain || explained.has(step.id)) return;
+  explained.add(step.id);
+  log("explain", { step: step.id });
+  voice.stop();
+  stopTutor();
+  scene.fadeInk();
+  explainCard(step.explain, "explain");
+  updateHintButton(step);
+});
+
+/**
+ * The textbook's explanation, or the lesson's background, as a card in the
+ * thread. It is for reading, so the voice only says that it's there.
+ */
+function explainCard(text: string, kind: "explain" | "background") {
+  const body = tutorMessage("explain");
+  body.closest(".msg")!.classList.add("reading");
+  if (kind === "background") body.querySelector(".tag")!.lastChild!.textContent = "Background";
+  for (const para of text.split(/\n\n+/)) {
+    const p = el("p");
+    setTex(p, para);
+    body.append(p);
+  }
+  lastWords = "lesson";
+  history.push({ role: "tutor", text: `(${kind === "background" ? "Background" : "The textbook's explanation"}) ${text}` });
+  voice.say(kind === "background" ? "Here's what to know going in." : "Here's how the book explains it.");
 }
 
 hintBtn.addEventListener("click", () => {
@@ -643,24 +692,46 @@ function goOn() {
 
 // ---------- scene toolbar ----------
 
-function setProbes(on: boolean) {
-  scene.enableProbes(on);
-  if (on) $("stage").dataset.probe = "";
-  else delete $("stage").dataset.probe;
+/** The tools live now: the step's own, and any a task from the tutor brought out. The tools that would answer a guess come out once it is made. */
+function liveTools(step: Step) {
+  return new Set<string>(guessing() ? [] : [...step.tools, ...taskTools]);
 }
 
-function toolButton(label: string, ic: IconNode, opts: { iconOnly?: boolean; cls?: string; pressed?: boolean } = {}) {
-  const b = el("button", `tool${opts.iconOnly ? " icon" : ""}${opts.cls ? ` ${opts.cls}` : ""}`, icon(ic));
-  b.type = "button";
-  if (opts.iconOnly) {
-    b.setAttribute("aria-label", label);
-    b.dataset.tip = label;
-  } else {
-    b.append(label);
-  }
-  if (opts.pressed !== undefined) b.setAttribute("aria-pressed", String(opts.pressed));
-  return b;
-}
+const ui: ToolUI = {
+  button(label, ic, onClick, opts = {}) {
+    const b = el("button", `tool${opts.iconOnly ? " icon" : ""}${opts.cls ? ` ${opts.cls}` : ""}`, icon(ic));
+    b.type = "button";
+    if (opts.iconOnly) {
+      b.setAttribute("aria-label", label);
+      b.dataset.tip = label;
+    } else {
+      b.append(label);
+    }
+    if (opts.pressed !== undefined) b.setAttribute("aria-pressed", String(opts.pressed));
+    b.addEventListener("click", onClick);
+    return b;
+  },
+  slider(label, ic, { min, max, step, value }, set, fmt) {
+    const input = el("input");
+    Object.assign(input, { type: "range", min: String(min), max: String(max), step: String(step), value: String(value) });
+    input.setAttribute("aria-label", label);
+    const out = el("output", "", fmt(value));
+    // A drag fires more inputs than frames: rebuild the scene once per frame, for the latest value.
+    let pending = false;
+    const apply = () => {
+      if (!pending) return;
+      pending = false;
+      set(Number(input.value));
+    };
+    input.addEventListener("input", () => {
+      out.textContent = fmt(Number(input.value));
+      if (!pending) requestAnimationFrame(apply);
+      pending = true;
+    });
+    input.addEventListener("change", apply);
+    return el("label", "slider", icon(ic), label, input, out);
+  },
+};
 
 const VIEW_TOOLS: [View, string, IconNode][] = [
   ["default", "Perspective view", Box],
@@ -672,64 +743,15 @@ function renderTools(step: Step) {
   const box = $("tools");
   box.replaceChildren();
   for (const [view, label, ic] of VIEW_TOOLS) {
-    const b = toolButton(label, ic, { iconOnly: true });
-    b.addEventListener("click", () => {
+    box.append(ui.button(label, ic, () => {
       scene.setView(view);
       log("view", { view });
-    });
-    box.append(b);
+    }, { iconOnly: true }));
   }
-  const extras: HTMLElement[] = [];
-  // The tools that would answer the guess come out once it is made.
-  const tools = new Set<Tool>(guessing() ? [] : [...step.tools, ...taskTools]);
-  scene.setHandles(tools);
-  radiusSlider = null;
-  if (tools.has("probe")) {
-    const wheels = toolButton("Paddle wheels", Fan, { pressed: true });
-    wheels.dataset.tip = "Click the plane to drop one";
-    wheels.addEventListener("click", () => {
-      const on = wheels.getAttribute("aria-pressed") !== "true";
-      wheels.setAttribute("aria-pressed", String(on));
-      setProbes(on);
-    });
-    const clear = toolButton("Clear wheels", Eraser, { iconOnly: true });
-    clear.addEventListener("click", () => scene.clearProbes());
-    extras.push(wheels, clear);
-  }
-  if (tools.has("rings")) {
-    extras.push(slider("Rings", Disc3, 2, 24, 1, scene.state.rings, (v) => scene.setRings(v), String));
-  }
-  if (tools.has("radius")) {
-    const [lo, hi] = lesson.region.radiusRange;
-    radiusSlider = slider("Radius", Ruler, lo, hi, 0.05, scene.state.radius, (v) => scene.setRadius(v), (v) => fixed(v, 2));
-    extras.push(radiusSlider);
-  }
-  if (tools.has("walk")) {
-    const walk = toolButton(scene.state.walk.laps ? "Walk again" : "Walk round C", Footprints, { cls: "go" });
-    walk.addEventListener("click", () => scene.startWalk());
-    extras.push(walk);
-  }
+  const tools = liveTools(step);
+  scene.setTools(tools);
+  const extras = scene.toolControls(tools, ui);
   if (extras.length) box.append(el("span", "sep"), ...extras);
-}
-
-/** The Radius slider while it is out, so it follows the knob in the scene. */
-let radiusSlider: (HTMLElement & { follow: (v: number) => void }) | null = null;
-
-function slider(label: string, ic: IconNode, min: number, max: number, step: number, value: number, set: (v: number) => void, fmt: (v: number) => string) {
-  const input = el("input");
-  Object.assign(input, { type: "range", min: String(min), max: String(max), step: String(step), value: String(value) });
-  input.setAttribute("aria-label", label);
-  const out = el("output", "", fmt(value));
-  input.addEventListener("input", () => {
-    set(Number(input.value));
-    out.textContent = fmt(Number(input.value));
-  });
-  /** Shows a value set some other way. */
-  const follow = (v: number) => {
-    input.value = String(v);
-    out.textContent = fmt(v);
-  };
-  return Object.assign(el("label", "slider", icon(ic), label, input, out), { follow });
 }
 
 scene.onChange((c, driven) => {
@@ -740,10 +762,8 @@ scene.onChange((c, driven) => {
       if (lesson.steps[current] === step) markSolved(step);
     }, SCENE_SETTLE_MS);
   }
-  // However the radius moved (slider, knob, the lesson, the tutor), the slider shows it.
-  if (c.kind === "radius") radiusSlider?.follow(c.value);
   if (driven) return;
-  if (c.kind === "walk_done") renderTools(step);
+  if (scene.redrawsTools(c)) renderTools(step);
   // The learner acting is the learner moving on from what the tutor marked.
   scene.fadeInk();
   settle(c);
@@ -758,7 +778,7 @@ const settleTimers = new Map<SceneChange["kind"], number>();
 
 /** A learner's change to the scene, once it has come to rest. */
 function settle(c: SceneChange) {
-  const dragged = c.kind === "radius" || c.kind === "rings" || c.kind === "walk_to";
+  const dragged = spec.settles(c);
   clearTimeout(settleTimers.get(c.kind));
   // A lap finished (or a walk started) says more than the drag of the walker that came before it.
   if (c.kind === "walk_done" || c.kind === "walk_start") clearTimeout(settleTimers.get("walk_to"));
@@ -774,7 +794,8 @@ function settle(c: SceneChange) {
 function settled(c: SceneChange) {
   log("scene", c);
   if (!finishTask(c)) tellTutor(c);
-  if (c.kind === "radius" || c.kind === "rings") fidget();
+  // Dragging a size or a place back and forth (not the walker round a lap) without settling is fidgeting.
+  if (spec.settles(c) && c.kind !== "walk_to") fidget();
 }
 
 /**
@@ -785,7 +806,7 @@ let sceneLine: { line: ChatLine; moves: string[] } | null = null;
 const MAX_MOVES = 6;
 
 function tellTutor(c: SceneChange) {
-  const did = describeChange(c);
+  const did = spec.describeChange(c);
   if (!did) return;
   if (!sceneLine || history.at(-1) !== sceneLine.line) {
     sceneLine = { line: { role: "learner", text: "" }, moves: [] };
@@ -797,12 +818,9 @@ function tellTutor(c: SceneChange) {
 
 // ---------- hands-on tasks from the tutor ----------
 
-/** What each task needs drawn. */
-const TASK_LAYERS: Record<TaskKind, Layer[]> = { wheel: ["wheels"], radius: [], rings: ["solid", "rings"], walk: ["walker"] };
-
 let task: SceneTask | null = null;
 /** Tools a task brought out in this step; they stay until the step changes. */
-const taskTools = new Set<Tool>();
+const taskTools = new Set<string>();
 const taskCard = $("task");
 const taskText = el("span", "text");
 taskCard.append(el("span", "ic ic-task", icon(Hand)), el("span", "ic ic-done", icon(Check)), taskText);
@@ -815,10 +833,8 @@ function setTask(t: SceneTask | null) {
     if (!taskCard.hidden) leaveTaskCard();
     return;
   }
-  const tool = TASK_TOOL[t.kind];
-  taskTools.add(tool);
-  run(TASK_LAYERS[t.kind].map((layer) => ({ type: "showLayer", layer, on: true })));
-  if (tool === "probe") setProbes(true);
+  taskTools.add(spec.tasks.tool(t.kind));
+  run(spec.tasks.layers(t.kind).map((layer: string) => ({ type: "showLayer", layer, on: true }) as SceneAction));
   renderTools(lesson.steps[current]!);
 
   taskText.textContent = t.prompt;
@@ -843,7 +859,7 @@ function leaveTaskCard() {
 /** Finishes the waiting task if this change does it; returns whether it did. */
 function finishTask(c: SceneChange): boolean {
   const t = task;
-  const did = t && checkTask(t, c);
+  const did = t && spec.tasks.check(t, c);
   if (!t || !did) return false;
   task = null;
   sounds.tick();
@@ -860,31 +876,36 @@ function finishTask(c: SceneChange): boolean {
 
 /** The scene for the tutor: what is drawn, plus only the numbers the learner can see. */
 function describeScene() {
-  const seen = [...readoutBox.querySelectorAll(".readout")].map((r) => `${r.firstChild?.textContent}: ${r.querySelector("b")?.textContent}`);
+  const seen = [...readoutBox.querySelectorAll(".readout")].map((r) => `${r.querySelector<HTMLElement>(".label")?.dataset.raw}: ${r.querySelector("b")?.textContent}`);
   const waiting = task ? `\ntask waiting for the learner: "${task.prompt}" (${task.kind})` : "";
   return `${scene.describe()}\nreadouts on screen: ${seen.length ? seen.join("; ") : "none"}${waiting}`;
 }
 
 const readoutBox = $("readouts");
+let readoutsSeen = "";
 function updateReadouts() {
-  const s = scene.state;
-  const walking = s.walk.progress > 0 && s.walk.progress < 1;
-  const items: [string, string][] = [];
-  if (readouts.has("circulation")) {
-    const v = walking || !s.walk.laps ? scene.walked : scene.circulation;
-    items.push([walking ? "Walked so far" : "Circulation round C", fixed(v, 3)]);
-  }
-  if (readouts.has("volume")) items.push([`Volume under ${lesson.surface}`, fixed(scene.volume, 3)]);
+  requestAnimationFrame(updateReadouts);
+  // Nothing on screen changed, and neither did which readouts are on: nothing to do.
+  const seen = `${scene.revision}|${current}|${[...readouts].join()}|${[...taskTools].join()}`;
+  if (seen === readoutsSeen) return;
+  readoutsSeen = seen;
+  const items = scene.readouts(readouts, liveTools(lesson.steps[current]!));
   const key = items.map(([k]) => k).join("|");
   if (readoutBox.dataset.key !== key) {
     readoutBox.dataset.key = key;
-    readoutBox.replaceChildren(...items.map(([k]) => el("div", "readout", k, el("b"))));
+    readoutBox.replaceChildren(
+      ...items.map(([k]) => {
+        const label = el("span", "label");
+        setTex(label, k);
+        label.dataset.raw = k;
+        return el("div", "readout", label, el("b"));
+      }),
+    );
   }
   items.forEach(([, v], i) => {
     const b = readoutBox.children[i]?.querySelector("b");
     if (b && b.textContent !== v) b.textContent = v;
   });
-  requestAnimationFrame(updateReadouts);
 }
 requestAnimationFrame(updateReadouts);
 
@@ -1028,17 +1049,31 @@ setInterval(() => {
 
 // ---------- start ----------
 
+/** The lesson's background, one click away under the problem. */
+function offerBackground(text: string) {
+  const b = el("button", "chip ghost", icon(BookOpen), "What to know first");
+  b.type = "button";
+  b.addEventListener("click", () => {
+    b.remove();
+    log("background", {});
+    voice.stop();
+    explainCard(text, "background");
+  }, { once: true });
+  thread.append(el("div", "offer", b));
+}
+
 async function start() {
-  const [signedIn, progress] = await Promise.all([
-    me().catch(() => null),
-    fetch(`/api/progress/${encodeURIComponent(lesson.id)}`)
-      .then((r) => r.json() as Promise<{ solved?: string[] }>)
-      .catch(() => ({ solved: [] as string[] })),
-  ]);
+  const [signedIn, progress] = await boot;
   user = signedIn;
   // Pick up at the first step not yet solved. With every step done, the lesson starts over, for review.
   const done = lesson.steps.filter((s) => progress.solved?.includes(s.id));
-  const resumeAt = lesson.steps.findIndex((s) => !done.includes(s));
+  let resumeAt = lesson.steps.findIndex((s) => !done.includes(s));
+  // In development, ?step=N opens a lesson at step N, for checking each step's picture.
+  const jump = import.meta.env.DEV ? Number(new URLSearchParams(location.search).get("step")) : 0;
+  if (jump > 0 && jump < lesson.steps.length) {
+    for (const s of lesson.steps.slice(0, jump)) if (!done.includes(s)) done.push(s);
+    resumeAt = jump;
+  }
   if (done.length && resumeAt > 0) {
     for (const s of done) {
       solved.add(s.id);
@@ -1048,6 +1083,7 @@ async function start() {
     enterStep(resumeAt);
   } else {
     tutorSays(["Here's the problem we'll work through together.", lesson.problem], { spoken: lesson.intro });
+    if (lesson.background) offerBackground(lesson.background);
     enterStep(0);
   }
 }

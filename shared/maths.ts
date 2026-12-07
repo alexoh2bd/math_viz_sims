@@ -1,4 +1,5 @@
-import { parse, type MathNode } from "mathjs";
+import type { MathNode } from "mathjs";
+import { parse } from "./mathjs.ts";
 
 // How the learner's maths gets from what they wrote to what the answer checker
 // reads and what everyone sees. A learner writes maths in one of two forms:

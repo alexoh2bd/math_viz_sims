@@ -153,6 +153,22 @@ describe("buildReport", () => {
   });
 });
 
+describe("explanations", () => {
+  it("counts students who opened a step's explanation, and shows it in the replay", () => {
+    const log = logOf();
+    const step = cubicSwirl.steps.find((s) => s.explain)!;
+    log.add("ana", "a1", 0, "step_enter", { step: step.id });
+    log.add("ana", "a1", 5, "explain", { step: step.id });
+    log.add("ana", "a1", 8, "explain", { step: step.id });
+    log.add("ben", "b1", 0, "step_enter", { step: step.id });
+    const report = buildReport(cubicSwirl, [ana, ben], log.events);
+    expect(report.steps.find((s) => s.id === step.id)!.studentsExplained).toBe(1);
+    expect(report.students.map((r) => r.steps.find((_, i) => cubicSwirl.steps[i]!.id === step.id)!.explained)).toEqual([true, false]);
+    const items = buildReplay(cubicSwirl, log.events.filter((e) => e.userId === "ana"))[0]!.items;
+    expect(items.find((i) => i.kind === "tutor" && i.tone === "explain")).toBeTruthy();
+  });
+});
+
 describe("buildReplay", () => {
   it("rebuilds the conversation in order, session by session", () => {
     const log = logOf();

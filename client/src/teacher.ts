@@ -5,7 +5,7 @@
 // The address says what's open: #<class>/<lesson>/<student>/<step>, each part
 // optional; with a step, the student's replay opens at that step.
 
-import { Check, ChevronRight, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, NotebookPen, Play, Plus, RotateCcw, X } from "lucide";
+import { BookOpen, Check, ChevronRight, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, NotebookPen, Play, Plus, RotateCcw, X } from "lucide";
 import type { CatalogLesson, ClassDetail, ClassSummary } from "../../server/classes.ts";
 import { NEEDED_HELP_AT, neededHelp, type MistakeGroup, type Question, type Report, type ReplaySession, type StudentStep } from "../../shared/report.ts";
 import { ago, api, ApiError, authPage, brand, button, duration, el, icon, me, showFailure, signOut, type User } from "./account.ts";
@@ -377,6 +377,7 @@ function progressTable(report: Report, classId: string) {
         `${s.solved} of ${total} solved`,
         s.medianSeconds === null ? null : `median ${duration(s.medianSeconds)}`,
         `${s.neededHelp} needed help`,
+        s.studentsExplained ? `${s.studentsExplained} read the explanation` : null,
       ].filter(Boolean).join(" · ");
       return td;
     }),
@@ -556,8 +557,9 @@ function showStep(lessonId: string, stepId: string | undefined) {
   divider.dataset.flash = "";
 }
 
-const TONE: Record<"hint" | "wrong" | "right", [string, typeof Check]> = {
+const TONE: Record<"hint" | "wrong" | "right" | "explain", [string, typeof Check]> = {
   hint: ["Hint", Lightbulb],
+  explain: ["Explanation", BookOpen],
   wrong: ["Not quite", RotateCcw],
   right: ["Correct", Check],
 };

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { checkAnswer, typedChoice } from "./answer.ts";
-import type { Answer, SceneState } from "./lesson.ts";
+import type { Answer } from "./lesson.ts";
+import type { FieldState as SceneState } from "./scenes/field.ts";
 import { cubicSwirl } from "./lessons/cubic-swirl.ts";
 
 const state: SceneState = { radius: 1, probes: [], rings: 0, walk: { progress: 0, laps: 0 } };

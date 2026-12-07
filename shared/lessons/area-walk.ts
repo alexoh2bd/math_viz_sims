@@ -1,9 +1,11 @@
-import type { Lesson } from "../lesson.ts";
+import type { LessonOfKind } from "../lesson.ts";
 
-export const areaWalk: Lesson = {
+export const areaWalk: LessonOfKind<"field"> = {
   id: "area-walk",
   title: "Measure an area by walking round it",
   topic: "Green's theorem",
+  section: "16.4",
+  hook: "A surveyor walks once round a field and reads off its area.",
   audience:
     "a talented high-school student: confident with single-variable calculus, but partial derivatives, vector fields and line integrals are probably new",
   intro: "This field turns like a record. Let's walk round it.",
@@ -21,15 +23,18 @@ export const areaWalk: Lesson = {
   ],
   problem:
     "The field $\\mathbf F = (-y,\\ x)$ turns like a spinning record. Find its circulation counter-clockwise around the circle $C$ of radius 1, $\\oint_C -y\\,dx + x\\,dy$, and find out what it has to do with the area inside $C$.",
-  field: {
-    P: (_x, y) => -y,
-    Q: (x) => x,
-    tex: "(-y,\\ x)",
+  scene: {
+    kind: "field",
+    field: {
+      P: (_x, y) => -y,
+      Q: (x) => x,
+      tex: "(-y,\\ x)",
+    },
+    surface: "the lid",
+    region: { radius: 1, radiusRange: [0.4, 2] },
+    heightScale: 0.3,
+    extent: 2.5,
   },
-  surface: "the lid",
-  region: { radius: 1, radiusRange: [0.4, 2] },
-  heightScale: 0.3,
-  extent: 2.5,
   steps: [
     {
       id: "spin",

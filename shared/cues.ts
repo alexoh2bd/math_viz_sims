@@ -1,86 +1,61 @@
-import { LAYERS, type Layer, type Lesson, type Mark, type SceneAction, TARGETS, type Target, VIEWS, type View } from "./lesson.ts";
+import { type Lesson, type SceneAction, VIEWS, type View } from "./lesson.ts";
+import { specFor } from "./scenes/index.ts";
+import { type Args, isNum } from "./scenes/spec.ts";
 
 /**
  * Scene cues: the tutor writes [[point 0.8 0]] in the middle of a sentence, right
  * after the words it illustrates. The cue is taken out of the text, and the
  * scene acts on it as the voice reaches that spot, so pointing lands on "this".
+ *
+ * Every scene has highlight, view, show, hide and label; each kind adds its own
+ * (shared/scenes/): its moves of the scene, and for some, ink of its own.
  */
-
-/** Every cue, as the tutor is taught it: a usage line and what it does. */
-export const CUE_GUIDE: [string, string][] = [
-  ["[[point x y]]", "a ring on the plane at (x, y): \"here\""],
-  ["[[vector x y]]", "draws the field's arrow at (x, y) bold, from its base"],
-  ["[[arrow x1 y1 x2 y2]]", "sketches an arrow on the plane from one point to another"],
-  ["[[trace a b]]", "traces C from angle a to angle b in degrees (counterclockwise from the +x axis; b < a goes clockwise)"],
-  ["[[label x y: text]]", "a short label (at most 40 characters) at (x, y); add a height to lift it: [[label x y z: text]]"],
-  ["[[wheel x y]]", "drops a demonstration paddle wheel at (x, y); it spins with the curl there"],
-  ["[[highlight what]]", `makes something pulse; what is one of ${TARGETS.join(", ")}`],
-  ["[[view v]]", `turns the camera: ${VIEWS.join(", ")}`],
-  ["[[show layer]] / [[hide layer]]", `layers: ${LAYERS.join(", ")}`],
-  ["[[radius r]]", "glides the radius of C to r"],
-];
 
 const MAX_LABEL = 40;
 /** An opening [[ with no ]] this soon after is ordinary text. */
 const MAX_CUE = 120;
 
+/** Every cue for a lesson's scene, as the tutor is taught it: a usage line and what it does. */
+export function cueGuide(lesson: Lesson): [string, string][] {
+  const spec = specFor(lesson);
+  const own: [string, string][] = spec.cues?.guide(lesson) ?? [];
+  const ownNames = new Set(own.map(([use]) => cueName(use)));
+  const box = spec.box(lesson);
+  const common: [string, string][] = [
+    ["[[label x y z: text]]", `pins a short label (at most ${MAX_LABEL} characters) at the point (x, y, z); x from ${box.x.join(" to ")}, y from ${box.y.join(" to ")}, z from ${box.z.join(" to ")}`],
+    ["[[highlight what]]", `makes something pulse; what is one of: ${Object.entries(spec.targets as Record<string, string>).map(([t, d]) => `${t} (${d})`).join(", ")}`],
+    ["[[view v]]", `turns the camera: ${VIEWS.join(", ")}`],
+    ["[[show layer]] / [[hide layer]]", `layers: ${spec.layers.join(", ")}`],
+  ];
+  const moves: [string, string][] = spec.tools(lesson).map((t) => [`[[${t.name}${Object.keys(t.properties).map((k) => ` ${k}`).join("")}]]`, t.description]);
+  return [...own, ...common.filter(([use]) => !ownNames.has(cueName(use))), ...moves];
+}
+
+const cueName = (use: string) => use.slice(2).split(/[\s\]]/)[0]!;
+
 /** Reads one cue (the text between [[ and ]]) against the lesson. Returns the scene action, or why it was refused. */
 export function parseCue(lesson: Lesson, body: string): SceneAction | string {
+  const spec = specFor(lesson);
   const colon = body.indexOf(":");
   const head = colon >= 0 ? body.slice(0, colon) : body;
   const text = colon >= 0 ? body.slice(colon + 1).trim() : "";
   // Lenient about how numbers are written: "point (0.8, 0)" reads like "point 0.8 0".
   const [rawName = "", ...args] = head.replace(/[(),]/g, " ").trim().split(/\s+/);
   const name = rawName.toLowerCase();
-  const nums = args.map(Number);
-  const E = lesson.extent;
 
-  const numbers = (n: number) => (args.length === n && nums.every(Number.isFinite) ? nums : null);
-  const onPlane = (x: number, y: number) => Math.abs(x) <= E && Math.abs(y) <= E;
-  const planeError = `x and y must be within ±${E}`;
-  const mark = (m: Mark): SceneAction => ({ type: "mark", mark: m });
+  const own = spec.cues?.parse(lesson, name, args, text) as SceneAction | string | undefined;
+  if (own !== undefined) return own;
+
   // "show solid", or as models also write it, "show layer solid" or "view the top".
   const word = <T extends string>(list: readonly T[]) => {
     const named = args.map((x) => x.toLowerCase()).filter((x) => (list as readonly string[]).includes(x));
     return named.length === 1 && args.length <= 3 ? (named[0] as T) : null;
   };
-
+  const targets = Object.keys(spec.targets as Record<string, string>);
   switch (name) {
-    case "point":
-    case "vector":
-    case "wheel": {
-      const p = numbers(2);
-      if (!p) return `${name} needs x and y`;
-      if (!onPlane(p[0]!, p[1]!)) return planeError;
-      return mark({ kind: name, at: [p[0]!, p[1]!] });
-    }
-    case "arrow": {
-      const p = numbers(4);
-      if (!p) return "arrow needs x1 y1 x2 y2";
-      if (!onPlane(p[0]!, p[1]!) || !onPlane(p[2]!, p[3]!)) return planeError;
-      if (Math.hypot(p[2]! - p[0]!, p[3]! - p[1]!) < 0.05) return "arrow is too short to see";
-      return mark({ kind: "arrow", from: [p[0]!, p[1]!], to: [p[2]!, p[3]!] });
-    }
-    case "trace": {
-      const p = numbers(2);
-      if (!p) return "trace needs two angles in degrees";
-      const sweep = Math.abs(p[1]! - p[0]!);
-      if (sweep < 5 || sweep > 720) return "trace must sweep between 5 and 720 degrees";
-      return mark({ kind: "trace", from: p[0]!, to: p[1]! });
-    }
-    case "label": {
-      if (!text) return "label needs a text after a colon";
-      if (text.length > MAX_LABEL + 20) return `label text must be at most ${MAX_LABEL} characters`;
-      const p = args.length === 3 ? numbers(3) : numbers(2);
-      if (!p) return "label needs x y (and an optional height) before the colon";
-      if (!onPlane(p[0]!, p[1]!)) return planeError;
-      if (p.length === 3 && (p[2]! < 0 || p[2]! > 10)) return "height must be between 0 and 10";
-      const at: [number, number, number?] = p.length === 3 ? [p[0]!, p[1]!, p[2]!] : [p[0]!, p[1]!];
-      return mark({ kind: "label", at, text: text.slice(0, MAX_LABEL) });
-    }
     case "highlight": {
-      const target = word<Target>(TARGETS);
-      return target ? { type: "highlight", target } : `highlight one of ${TARGETS.join(", ")}`;
+      const target = word(targets);
+      return target ? ({ type: "highlight", target } as SceneAction) : `highlight one of ${targets.join(", ")}`;
     }
     case "view": {
       const view = word<View>(VIEWS);
@@ -88,17 +63,36 @@ export function parseCue(lesson: Lesson, body: string): SceneAction | string {
     }
     case "show":
     case "hide": {
-      const layer = word<Layer>(LAYERS);
-      return layer ? { type: "showLayer", layer, on: name === "show" } : `layer must be one of ${LAYERS.join(", ")}`;
+      const layer = word(spec.layers as readonly string[]);
+      return layer ? ({ type: "showLayer", layer, on: name === "show" } as SceneAction) : `layer must be one of ${spec.layers.join(", ")}`;
     }
-    case "radius": {
-      const p = numbers(1);
-      const [lo, hi] = lesson.region.radiusRange;
-      return p && p[0]! >= lo && p[0]! <= hi ? { type: "setRadius", value: p[0]! } : `radius must be between ${lo} and ${hi}`;
+    case "label": {
+      if (!text) return "label needs a text after a colon";
+      if (text.length > MAX_LABEL + 20) return `label text must be at most ${MAX_LABEL} characters`;
+      const p = args.map(Number);
+      if (p.length !== 3 || !p.every(Number.isFinite)) return "label needs x y z before the colon";
+      const box = spec.box(lesson);
+      const inside = (v: number, [lo, hi]: [number, number]) => v >= lo && v <= hi;
+      if (!inside(p[0]!, box.x) || !inside(p[1]!, box.y) || !inside(p[2]!, box.z)) return `x must be within ${box.x.join(" to ")}, y within ${box.y.join(" to ")}, z within ${box.z.join(" to ")}`;
+      return { type: "annotate", at: [p[0]!, p[1]!, p[2]!], text: text.slice(0, MAX_LABEL) };
     }
-    default:
-      return `there is no cue called "${rawName}"`;
   }
+  // One of the kind's own moves: [[move_hiker 1 -1]] gives its properties in order.
+  const t = spec.tools(lesson).find((d) => d.name === name);
+  if (!t) return `there is no cue called "${rawName}"`;
+  const keys = Object.keys(t.properties);
+  if (args.length > keys.length) return `${t.name} takes ${keys.join(", ") || "nothing"}`;
+  const a: Args = {};
+  for (const [i, raw] of args.entries()) {
+    const kind = (t.properties[keys[i]!] as { type?: string }).type;
+    const v = kind === "boolean" ? (/^(true|yes|on)$/i.test(raw) ? true : /^(false|no|off)$/i.test(raw) ? false : NaN) : Number(raw);
+    if (typeof v === "number" && !isNum(v)) return `${keys[i]} must be ${kind === "boolean" ? "true or false" : "a number"}`;
+    a[keys[i]!] = v;
+  }
+  const required = t.required ?? keys;
+  const missing = required.filter((k) => a[k] === undefined);
+  if (missing.length) return `${t.name} needs ${missing.join(", ")}`;
+  return (spec.toAction(lesson, name, a) as SceneAction | string | undefined) ?? `there is no cue called "${rawName}"`;
 }
 
 export type CuePiece = { text: string } | { cue: string };

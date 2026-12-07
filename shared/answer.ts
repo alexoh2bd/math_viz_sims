@@ -1,6 +1,7 @@
-import { type EvalFunction, FunctionNode, type MathNode, OperatorNode, ParenthesisNode, parse as mathParse, SymbolNode } from "mathjs";
-import type { Answer, CheckResult, SceneState } from "./lesson.ts";
-import { normaliseSymbols, toPlainMaths } from "./maths.ts";
+import type { EvalFunction, MathNode } from "mathjs";
+import type { Answer, CheckResult } from "./lesson.ts";
+import { latexToPlain, normaliseSymbols, toPlainMaths } from "./maths.ts";
+import { FunctionNode, parse as mathParse, OperatorNode, ParenthesisNode, SymbolNode } from "./mathjs.ts";
 
 /**
  * Reads a learner's maths, typed plain ("3x^2 + 3y^2") or as TeX from the maths
@@ -16,11 +17,22 @@ function parse(input: string, vars: string[] = []): EvalFunction | null {
   if (plain === null) return null;
   const answer = plain.split(/(?<![<>=!])=(?!=)/).at(-1)!;
   try {
-    return splitLetters(mathParse(normaliseSymbols(answer)), vars).compile();
+    return splitLetters(mathParse(plainSymbols(normaliseSymbols(answer))), vars).compile();
   } catch {
     return null;
   }
 }
+
+/** Greek letters and ln as typed plain, in the names mathjs knows. */
+const plainSymbols = (s: string) =>
+  s
+    .replaceAll("θ", "theta")
+    .replaceAll("φ", "phi")
+    .replaceAll("ϕ", "phi")
+    .replaceAll("ρ", "rho")
+    .replace(/\bln\s*\(/g, "log(")
+    .replace(/√\s*([0-9.]+|[a-zA-Z]+)/g, "sqrt($1)")
+    .replaceAll("√", "sqrt");
 
 /** Splits names made only of the variables' letters into products, and calls of a variable into products. */
 function splitLetters(node: MathNode, vars: string[]): MathNode {
@@ -57,12 +69,17 @@ export function sameExpression(a: string, b: string, vars: string[]): boolean {
   const fa = parse(a, vars);
   const fb = parse(b, vars);
   if (!fa || !fb) return false;
-  return SAMPLES.every((p) => {
+  // A point where neither is defined (√r at a negative r) says nothing; enough others must agree.
+  let agreed = 0;
+  for (const p of SAMPLES) {
     const scope = Object.fromEntries(vars.map((v, i) => [v, p[i % p.length]!]));
     const va = evalAt(fa, scope);
     const vb = evalAt(fb, scope);
-    return va !== null && vb !== null && close(va, vb, 1e-9);
-  });
+    if (va === null && vb === null) continue;
+    if (va === null || vb === null || !close(va, vb, 1e-9)) return false;
+    agreed++;
+  }
+  return agreed >= 4;
 }
 
 /** The value of a constant expression such as "3pi/2", or null if it isn't one. */
@@ -71,8 +88,48 @@ export function numberValue(input: string): number | null {
   return fn ? evalAt(fn, {}) : null;
 }
 
+/** The components of a typed vector, ⟨a, b, c⟩ or <a, b, c> or (a, b, c), or null if it isn't one. */
+export function vectorParts(input: string): string[] | null {
+  const m = /^\s*[⟨<(\[]\s*(.*?)\s*[⟩>)\]]\s*$/s.exec(input);
+  if (!m) return null;
+  // Split on commas outside brackets, so ⟨f(x, y), 0, 1⟩ has three parts.
+  const parts: string[] = [];
+  let depth = 0, start = 0;
+  const body = m[1]!;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "(" || ch === "[" || ch === "{") depth++;
+    else if (ch === ")" || ch === "]" || ch === "}") depth--;
+    else if (ch === "," && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(body.slice(start));
+  return parts.map((p) => p.trim());
+}
+
+/**
+ * The components of a vector the learner gave, as plain maths: typed, like
+ * <2x, 0, -1>, or from the maths field, like $\left\langle 2x,0,-1\right\rangle$.
+ * A component that can't be read comes back empty.
+ */
+function vectorInput(input: string): string[] | null {
+  const tex = /^\s*\$([^$]+)\$\s*$/.exec(input);
+  if (!tex) return vectorParts(input);
+  const body = tex[1]!.replace(/\\left|\\right/g, "").replaceAll("\\langle", "<").replaceAll("\\rangle", ">");
+  return vectorParts(body)?.map((part) => latexToPlain(part) ?? "") ?? null;
+}
+
+/** True when two vectors agree component by component. */
+export function sameVector(a: readonly string[], b: readonly string[], vars: string[]): boolean {
+  return a.length === b.length && a.every((x, i) => sameExpression(x, b[i]!, vars));
+}
+
+const AXES = ["first", "second", "third"];
+
 /** Decide whether the learner's input answers the step. */
-export function checkAnswer(answer: Answer, input: string, state: SceneState): CheckResult {
+export function checkAnswer(answer: Answer, input: string, state: unknown): CheckResult {
   switch (answer.kind) {
     case "choice": {
       if (input === answer.correct) return { ok: true };
@@ -90,6 +147,25 @@ export function checkAnswer(answer: Answer, input: string, state: SceneState): C
       if (sameExpression(input, answer.target, answer.vars)) return { ok: true };
       const m = answer.misconceptions?.find((mc) => sameExpression(input, mc.expr, answer.vars));
       return { ok: false, feedback: m?.feedback, say: m?.say };
+    }
+    case "vector": {
+      if (!input.trim()) return { ok: false };
+      const parts = vectorInput(input);
+      if (!parts || parts.length !== 3 || parts.some((p) => !p)) {
+        return { ok: false, unreadable: true, feedback: "Type a vector with three components, like <2x, 0, -1>." };
+      }
+      const scope = Object.fromEntries(answer.vars.map((v) => [v, 0.7]));
+      const bad = parts.findIndex((p) => {
+        const fn = parse(p, answer.vars);
+        return !fn || evalAt(fn, scope) === null;
+      });
+      if (bad >= 0) return { ok: false, unreadable: true, feedback: `I couldn't read the ${AXES[bad]} component. Use only ${answer.vars.join(", ")}.` };
+      if (sameVector(parts, answer.target, answer.vars)) return { ok: true };
+      const m = answer.misconceptions?.find((mc) => sameVector(parts, mc.expr, answer.vars));
+      if (m) return { ok: false, feedback: m.feedback, say: m.say };
+      // Name the wrong components when only some are: that is where to look.
+      const wrong = parts.flatMap((p, i) => (sameExpression(p, answer.target[i]!, answer.vars) ? [] : [AXES[i]!]));
+      return { ok: false, feedback: wrong.length < 3 ? `The ${wrong.join(" and ")} ${wrong.length === 1 ? "component isn't" : "components aren't"} right yet.` : undefined };
     }
     case "number": {
       if (!input.trim()) return { ok: false };

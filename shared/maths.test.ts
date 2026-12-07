@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { checkAnswer, sameExpression } from "./answer.ts";
-import type { SceneState } from "./lesson.ts";
+import type { FieldState as SceneState } from "./scenes/field.ts";
 import { lessons } from "./lessons/index.ts";
 import { latexToPlain, learnerTex, plainToTex, tidyTex } from "./maths.ts";
 

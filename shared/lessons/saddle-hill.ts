@@ -1,9 +1,11 @@
-import type { Lesson } from "../lesson.ts";
+import type { LessonOfKind } from "../lesson.ts";
 
-export const saddleHill: Lesson = {
+export const saddleHill: LessonOfKind<"field"> = {
   id: "saddle-hill",
   title: "Up, down and back where you started",
   topic: "Line integrals",
+  section: "16.3",
+  hook: "Climb, descend and end where you started: what does a field add up to round a loop?",
   audience:
     "a talented high-school student: confident with single-variable calculus, but partial derivatives, vector fields and line integrals are probably new",
   intro: "These arrows bend round, but do they push you round?",
@@ -20,15 +22,18 @@ export const saddleHill: Lesson = {
   ],
   problem:
     "The arrows of $\\mathbf F = (y,\\ x)$ sweep in and out around the centre. Find the circulation counter-clockwise round the unit circle $C$, $\\oint_C y\\,dx + x\\,dy$, and watch how the running total gets there.",
-  field: {
-    P: (_x, y) => y,
-    Q: (x) => x,
-    tex: "(y,\\ x)",
+  scene: {
+    kind: "field",
+    field: {
+      P: (_x, y) => y,
+      Q: (x) => x,
+      tex: "(y,\\ x)",
+    },
+    surface: "the curl surface",
+    region: { radius: 1, radiusRange: [0.4, 2] },
+    heightScale: 0.3,
+    extent: 2.5,
   },
-  surface: "the curl surface",
-  region: { radius: 1, radiusRange: [0.4, 2] },
-  heightScale: 0.3,
-  extent: 2.5,
   steps: [
     {
       id: "spin",
