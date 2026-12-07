@@ -1,5 +1,5 @@
 import { compile, type EvalFunction } from "mathjs";
-import type { Answer, CheckResult, SceneState } from "./lesson.ts";
+import type { Answer, CheckResult } from "./lesson.ts";
 
 /** Accept the symbols people type or paste: π, ², ×, a Unicode minus. */
 function normalise(input: string): string {
@@ -11,6 +11,12 @@ function normalise(input: string): string {
     .replaceAll("×", "*")
     .replaceAll("·", "*")
     .replaceAll("−", "-")
+    .replaceAll("θ", "theta")
+    .replaceAll("φ", "phi")
+    .replaceAll("ϕ", "phi")
+    .replaceAll("ρ", "rho")
+    .replace(/√\s*([0-9.]+|[a-zA-Z]+)/g, "sqrt($1)")
+    .replaceAll("√", "sqrt")
     .trim();
 }
 
@@ -58,7 +64,7 @@ export function numberValue(input: string): number | null {
 }
 
 /** Decide whether the learner's input answers the step. */
-export function checkAnswer(answer: Answer, input: string, state: SceneState): CheckResult {
+export function checkAnswer(answer: Answer, input: string, state: unknown): CheckResult {
   switch (answer.kind) {
     case "choice": {
       if (input === answer.correct) return { ok: true };

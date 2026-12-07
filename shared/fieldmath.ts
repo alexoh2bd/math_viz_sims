@@ -1,4 +1,4 @@
-import type { Field } from "./lesson.ts";
+import type { Field } from "./scenes/field.ts";
 
 const H = 1e-4;
 

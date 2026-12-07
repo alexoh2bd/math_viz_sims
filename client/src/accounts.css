@@ -192,6 +192,18 @@ input::placeholder { color: var(--faint); }
 .lesson .segs { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 3px; }
 .lesson .seg.done { background: var(--ink); }
 .lesson .count { font: 400 12px var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; }
+/* the catalog */
+.intro { display: grid; gap: 8px; }
+.intro h1 { margin: 0; font-size: 24px; font-weight: 500; letter-spacing: -0.01em; }
+.intro p { margin: 0; line-height: 1.5; }
+.all-lessons { margin: 0; padding-top: 24px; border-top: 1px solid var(--line); font-size: 13px; font-weight: 500; }
+.lesson.entry { grid-template-columns: 40px 1fr 16px; height: auto; padding: 12px 14px; align-items: start; }
+.lesson.entry .sec { font: 400 13px var(--mono); color: var(--faint); font-variant-numeric: tabular-nums; padding-top: 1px; }
+.lesson.entry .entry-text { display: grid; gap: 2px; min-width: 0; }
+.lesson.entry .hook { font-size: 13px; line-height: 1.45; }
+.lesson.entry svg { margin-top: 3px; }
+.btn-ghost { background: none; color: var(--ink); }
+.btn-ghost:hover { background: var(--sunken); }
 .join-form { display: grid; gap: 8px; padding-top: 24px; border-top: 1px solid var(--line); }
 .join-form input { font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.08em; }
 .join-form input::placeholder { text-transform: none; letter-spacing: 0; font-family: Geist, system-ui, sans-serif; }

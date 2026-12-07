@@ -1,21 +1,31 @@
-import type { Lesson } from "../lesson.ts";
+import type { LessonOfKind } from "../lesson.ts";
+import { walkedOnce } from "../scenes/field.ts";
 
-export const cubicSwirl: Lesson = {
+export const cubicSwirl: LessonOfKind<"field"> = {
   id: "cubic-swirl",
   title: "Circulation of a cubic swirl",
   topic: "Green's theorem",
+  section: "16.4",
+  hook: "How hard does a whirlpool push you as you swim once around it?",
   intro: "We're going to find how hard this swirling field pushes you around the unit circle.",
   outro: "That's the whole problem: $\\oint_C -y^3\\,dx + x^3\\,dy = \\tfrac{3\\pi}{2}$.",
   problem:
     "Find the circulation of $\\mathbf F = (-y^3,\\ x^3)$ counter-clockwise around the unit circle $C$: $\\oint_C -y^3\\,dx + x^3\\,dy$.",
-  field: {
-    P: (_x, y) => -(y ** 3),
-    Q: (x) => x ** 3,
-    tex: "(-y^3,\\ x^3)",
+  background:
+    "A vector field $\\mathbf F = (P, Q)$ gives an arrow at every point: think of the velocity of water in a whirlpool.\n\n" +
+    "The circulation of $\\mathbf F$ around a closed curve $C$ is the line integral $\\oint_C \\mathbf F \\cdot d\\mathbf r = \\oint_C P\\,dx + Q\\,dy$: walk once around $C$ and add up how much the flow pushes you along at each step. Pushes with you count positive, against you negative.\n\n" +
+    "Computing it directly means parametrizing $C$. Green's theorem gives another way in, through the region inside.",
+  scene: {
+    kind: "field",
+    field: {
+      P: (_x, y) => -(y ** 3),
+      Q: (x) => x ** 3,
+      tex: "(-y^3,\\ x^3)",
+    },
+    region: { radius: 1, radiusRange: [0.4, 2] },
+    heightScale: 0.35,
+    extent: 2.5,
   },
-  region: { radius: 1, radiusRange: [0.4, 2] },
-  heightScale: 0.35,
-  extent: 2.5,
   steps: [
     {
       id: "spin",
@@ -29,6 +39,9 @@ export const cubicSwirl: Lesson = {
         "Look at the arrows on either side of a wheel. The bigger the difference between them, the harder the wheel is pushed round.",
       ],
       insight: "The twist is zero at the centre and grows toward the edge. That twist has a name: the curl.",
+      explain:
+        "A paddle wheel turns when the flow pushes harder on one side of it than the other. If the flow along the top of the wheel is slower than along the bottom, the wheel turns.\n\n" +
+        "So the spin depends on how the field changes from point to point, not on how fast it is. A fast but uniform current carries a wheel along without turning it.",
       layers: ["arrows", "region", "boundary", "wheels"],
       tools: ["probe"],
       onEnter: [{ type: "camera", view: "default" }],
@@ -56,6 +69,9 @@ export const cubicSwirl: Lesson = {
       ],
       insight:
         "The curl is $3x^2 + 3y^2 = 3r^2$. Drawn as height it makes a bowl: flat in the middle, steep at the rim, just like the wheels.",
+      explain:
+        "The scalar curl of $\\mathbf F = (P, Q)$ is $\\dfrac{\\partial Q}{\\partial x} - \\dfrac{\\partial P}{\\partial y}$.\n\n" +
+        "Why this combination: $\\partial Q/\\partial x$ asks whether the upward push gets stronger as you move right, which turns a wheel counter-clockwise. $\\partial P/\\partial y$ asks whether the rightward push gets stronger as you move up, which turns it clockwise. The curl is the difference: the net counter-clockwise spin, equal to twice the wheel's angular speed.",
       layers: ["arrows", "region", "boundary", "wheels"],
       tools: ["probe"],
       answer: {
@@ -88,6 +104,10 @@ export const cubicSwirl: Lesson = {
         "That is $\\int_0^1 6\\pi r^3\\,dr$.",
       ],
       insight: "Volume $= \\int_0^1 3r^2 \\cdot 2\\pi r\\,dr = \\tfrac{3\\pi}{2} \\approx 4.712$.",
+      explain:
+        "Green's theorem: for a curve $C$ traversed counter-clockwise around a region $D$, $\\oint_C P\\,dx + Q\\,dy = \\iint_D \\left(\\dfrac{\\partial Q}{\\partial x} - \\dfrac{\\partial P}{\\partial y}\\right) dA$.\n\n" +
+        "Why it's true: cut $D$ into tiny squares. The circulation round each square is about its curl times its area. Add up all the squares: every inside edge is walked twice, once each way, so those pushes cancel. Only the outer edge, $C$, is left.\n\n" +
+        "For a disk, polar coordinates are natural: $dA = r\\,dr\\,d\\theta$. A thin ring at radius $r$ has length $2\\pi r$, which is where the extra $r$ comes from.",
       layers: ["arrows", "region", "boundary", "solid", "rings"],
       tools: ["rings"],
       onEnter: [{ type: "camera", view: "default" }],
@@ -120,10 +140,7 @@ export const cubicSwirl: Lesson = {
         { type: "readout", name: "circulation", on: true },
         { type: "highlight", target: "boundary" },
       ],
-      answer: {
-        kind: "scene",
-        check: (s) => (s.walk.laps >= 1 ? { ok: true } : { ok: false }),
-      },
+      answer: { kind: "scene", check: walkedOnce },
     },
     {
       id: "double",
@@ -137,6 +154,8 @@ export const cubicSwirl: Lesson = {
         "The area scales with $R^2$. The curl $3r^2$ at the rim scales with $R^2$ as well.",
       ],
       insight: "The circulation is $\\tfrac{3\\pi}{2}R^4$, so doubling $R$ multiplies it by $2^4 = 16$.",
+      explain:
+        "Scaling arguments are a quick check on any integral. If every length in a region grows by a factor $k$, areas grow by $k^2$. If the thing you integrate also depends on position, it changes too, and the two factors multiply.",
       layers: ["arrows", "region", "boundary", "solid", "walker"],
       tools: ["radius", "walk"],
       onEnter: [

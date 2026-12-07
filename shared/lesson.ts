@@ -1,54 +1,14 @@
-// The lesson format. A lesson is one problem broken into steps. Everything the
-// learner sees and every check that decides "correct" lives here, so the tutor
-// only teaches: it never decides what is right.
+// The lesson format. A lesson is one problem broken into steps, played in one
+// kind of 3D scene. Everything the learner sees and every check that decides
+// "correct" lives here, so the tutor only teaches: it never decides what is right.
+//
+// Each scene kind (shared/scenes/) says what can be drawn (layers), what the
+// learner can do (tools), what can be pointed at (targets), the numbers it can
+// show (readouts), and its own state, actions and changes.
 
-export type Field = {
-  P: (x: number, y: number) => number;
-  Q: (x: number, y: number) => number;
-  /** TeX for the field, e.g. "(-y^3,\\ x^3)". */
-  tex: string;
-};
-
-/** Things that can be drawn in the scene and switched on or off. */
-export const LAYERS = ["arrows", "region", "boundary", "wheels", "solid", "rings", "walker"] as const;
-export type Layer = (typeof LAYERS)[number];
-
-/** Things the learner can do to the scene in a step. */
-export type Tool = "probe" | "radius" | "rings" | "walk";
-
-export type Readout = "circulation" | "volume";
-
-export const VIEWS = ["default", "top", "side"] as const;
-export type View = (typeof VIEWS)[number];
-
-/** Where a highlight or annotation points. */
-export const TARGETS = ["region", "boundary", "solid", "rim"] as const;
-export type Target = (typeof TARGETS)[number];
-
-/** Changes to the scene a step (and later the tutor) can make. */
-export type SceneAction =
-  | { type: "showLayer"; layer: Layer; on: boolean }
-  | { type: "highlight"; target: Target }
-  | { type: "annotate"; at: [number, number, number]; text: string }
-  | { type: "setRadius"; value: number }
-  | { type: "camera"; view: View }
-  | { type: "readout"; name: Readout; on: boolean };
-
-/** What the scene looks like to a check: plain data, no three.js. */
-export type SceneState = {
-  radius: number;
-  probes: { x: number; y: number; curl: number }[];
-  rings: number;
-  walk: { progress: number; laps: number };
-};
-
-/** Something the learner (or the lesson) just did to the scene. */
-export type SceneChange =
-  | { kind: "probe"; x: number; y: number; curl: number }
-  | { kind: "radius"; value: number }
-  | { kind: "rings"; value: number }
-  | { kind: "walk_start" }
-  | { kind: "walk_done"; circulation: number };
+import type { FieldKind } from "./scenes/field.ts";
+import type { SolidKind } from "./scenes/solid.ts";
+import type { SurfaceKind } from "./scenes/surface.ts";
 
 export type CheckResult = {
   ok: boolean;
@@ -57,7 +17,7 @@ export type CheckResult = {
   unreadable?: boolean;
 };
 
-export type Answer =
+export type Answer<S = unknown> =
   | {
       kind: "choice";
       options: { id: string; label: string; feedback?: string }[];
@@ -65,7 +25,7 @@ export type Answer =
     }
   | {
       kind: "expression";
-      /** Variables the learner may use. */
+      /** Variables the learner may use, e.g. ["x", "y"] or ["r", "theta"]. */
       vars: string[];
       target: string;
       misconceptions?: { expr: string; feedback: string }[];
@@ -79,10 +39,47 @@ export type Answer =
   | {
       kind: "scene";
       /** Runs whenever the scene changes; the step is solved when it returns ok. */
-      check: (s: SceneState) => CheckResult;
+      check(s: S): CheckResult;
     };
 
-export type Step = {
+export const VIEWS = ["default", "top", "side"] as const;
+export type View = (typeof VIEWS)[number];
+
+/** What every scene kind declares about itself. */
+export type KindShape = {
+  layer: string;
+  tool: string;
+  target: string;
+  readout: string;
+  /** Actions particular to the kind, on top of the common ones. */
+  action: { type: string };
+  /** What a scene check sees: plain data, no three.js. */
+  state: unknown;
+  /** Something the learner (or the lesson) just did to the scene. */
+  change: { kind: string };
+  /** The lesson's description of the scene: the maths it draws. */
+  scene: { kind: string };
+};
+
+export interface SceneKinds {
+  field: FieldKind;
+  surface: SurfaceKind;
+  solid: SolidKind;
+}
+export type SceneKind = keyof SceneKinds;
+
+/** Changes to the scene a step or the tutor can make. */
+export type SceneAction<K extends SceneKind = SceneKind> =
+  | { type: "showLayer"; layer: SceneKinds[K]["layer"]; on: boolean }
+  | { type: "highlight"; target: SceneKinds[K]["target"] }
+  | { type: "annotate"; at: [number, number, number]; text: string }
+  | { type: "camera"; view: View }
+  | { type: "readout"; name: SceneKinds[K]["readout"]; on: boolean }
+  | SceneKinds[K]["action"];
+
+export type SceneChange = SceneKinds[SceneKind]["change"];
+
+export type Step<K extends SceneKind = SceneKind> = {
   id: string;
   title: string;
   /** Shown to the learner. Inline TeX between $...$. */
@@ -95,29 +92,40 @@ export type Step = {
   hints: string[];
   /** Said once the step is solved. */
   insight: string;
-  layers: Layer[];
-  tools: Tool[];
-  answer: Answer;
-  onEnter?: SceneAction[];
-  onSolved?: SceneAction[];
+  /**
+   * The textbook's explanation of the idea behind the step, for a learner who
+   * wants it: the definition or theorem and why it holds. Shown on request,
+   * so it must not give away the step's answer. Inline TeX between $...$;
+   * blank lines separate paragraphs.
+   */
+  explain?: string;
+  layers: SceneKinds[K]["layer"][];
+  tools: SceneKinds[K]["tool"][];
+  answer: Answer<SceneKinds[K]["state"]>;
+  onEnter?: SceneAction<K>[];
+  onSolved?: SceneAction<K>[];
 };
 
-export type Lesson = {
+type LessonOf<K extends SceneKind> = {
   id: string;
   title: string;
+  /** The subject, shown above the title. */
+  topic: string;
+  /** Where this sits in a standard calculus course, as a section number such as "14.6". */
+  section: string;
+  /** The real situation the maths describes, in one line, for the lesson list. */
+  hook: string;
   /** The problem statement. Inline TeX between $...$. */
   problem: string;
   /** What the tutor says aloud before the problem: one short line. */
   intro: string;
   /** Said after the last step: the whole problem, answered. Inline TeX between $...$. */
   outro: string;
-  /** The subject, shown above the title. */
-  topic: string;
-  field: Field;
-  region: { radius: number; radiusRange: [number, number] };
-  /** Curl is drawn as height × this. */
-  heightScale: number;
-  /** Half-width of the drawn plane. */
-  extent: number;
-  steps: Step[];
+  /** What to know going in: a short recap, offered before the first step. Inline TeX; blank lines separate paragraphs. */
+  background?: string;
+  scene: SceneKinds[K]["scene"];
+  steps: Step<K>[];
 };
+
+export type Lesson = { [K in SceneKind]: LessonOf<K> }[SceneKind];
+export type LessonOfKind<K extends SceneKind> = LessonOf<K>;

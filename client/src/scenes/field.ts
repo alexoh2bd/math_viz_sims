@@ -1,11 +1,9 @@
+import { Disc3, Eraser, Fan, Footprints, Ruler } from "lucide";
 import * as THREE from "three";
-import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { CSS2DObject, CSS2DRenderer } from "three/examples/jsm/renderers/CSS2DRenderer.js";
-import { circulationAlongCircle, curl, curlVolumeOverDisk } from "../../shared/fieldmath.ts";
-import type { Layer, Lesson, SceneAction, SceneChange, SceneState, Target, View } from "../../shared/lesson.ts";
-
-/** Maths coordinates (x, y, height z) to three.js (x right, y up, -z away). */
-const V = (x: number, y: number, z = 0) => new THREE.Vector3(x, z, -y);
+import { circulationAlongCircle, curl, curlVolumeOverDisk } from "../../../shared/fieldmath.ts";
+import type { LessonOfKind, SceneAction, SceneChange, View } from "../../../shared/lesson.ts";
+import { FIELD_LAYERS, type FieldLayer, type FieldScene, type FieldState, type FieldTarget } from "../../../shared/scenes/field.ts";
+import { BaseScene, type LessonScene, type ToolUI, V } from "./base.ts";
 
 // Warm neutrals with one coral accent, matching the page.
 const C = {
@@ -34,31 +32,23 @@ const RING_CUT = { width: Math.PI / 3, start: VIEWS.default.az + Math.PI / 6 };
 const WALK_SECONDS = 6;
 const MAX_PROBES = 8;
 
-export class MathScene {
-  readonly state: SceneState;
+/** Green's theorem: a planar field over a disk, its curl as a solid, and a walk round the rim. */
+export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements LessonScene {
+  readonly state: FieldState;
   /** Full-loop line integral and curl volume for the current radius. */
   circulation = 0;
   volume = 0;
   /** Line integral collected so far by the walker. */
   walked = 0;
 
-  private readonly lesson: Lesson;
-  private readonly renderer: THREE.WebGLRenderer;
-  private readonly labels: CSS2DRenderer;
-  private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
-  private readonly controls: OrbitControls;
-  private readonly groups = {} as Record<Layer | "ground" | "marks", THREE.Group>;
-  private readonly visible = new Set<Layer>();
-  private readonly listeners: ((c: SceneChange) => void)[] = [];
+  private readonly lesson: FieldScene;
   private readonly cmax: number;
   private cum: Float64Array = new Float64Array(1);
   private probeTool = false;
+  private probesOn = true;
   private wheels: { obj: THREE.Object3D; omega: number }[] = [];
   private walker: THREE.Mesh;
   private walking = false;
-  private camTween: { from: THREE.Vector3; to: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; t: number } | null = null;
-  private pulses: { target: Target; t: number }[] = [];
   private readonly mat = {
     arrowIn: new THREE.MeshBasicMaterial({ color: C.arrowIn, side: THREE.DoubleSide }),
     arrowOut: new THREE.MeshBasicMaterial({ color: C.arrowOut, side: THREE.DoubleSide }),
@@ -72,100 +62,72 @@ export class MathScene {
     wheelHi: new THREE.MeshLambertMaterial({ color: C.walk }),
   };
 
-  constructor(host: HTMLElement, lesson: Lesson) {
-    this.lesson = lesson;
-    this.state = { radius: lesson.region.radius, probes: [], rings: 6, walk: { progress: 0, laps: 0 } };
+  constructor(host: HTMLElement, lesson: LessonOfKind<"field">) {
+    super(host, FIELD_LAYERS);
+    this.lesson = lesson.scene;
+    this.state = { radius: this.lesson.region.radius, probes: [], rings: 6, walk: { progress: 0, laps: 0 } };
     this.cmax = this.maxCurl();
 
-    const canvas = document.createElement("canvas");
-    host.append(canvas);
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    this.labels = new CSS2DRenderer();
-    this.labels.domElement.className = "labels";
-    host.append(this.labels.domElement);
-
-    this.controls = new OrbitControls(this.camera, canvas);
-    this.controls.target.copy(this.fit().target);
-    this.controls.enableDamping = true;
     this.controls.minDistance = 4;
     this.controls.maxDistance = 20;
     this.controls.maxPolarAngle = Math.PI * 0.49;
-    this.camera.position.copy(this.viewPosition("default"));
 
-    this.scene.add(new THREE.HemisphereLight(0xffffff, 0xf3ebe4, 1.7));
-    const sun = new THREE.DirectionalLight(0xffffff, 0.9);
-    sun.position.set(4, 9, 5);
-    this.scene.add(sun);
-
-    for (const name of ["ground", "marks", "arrows", "region", "boundary", "wheels", "solid", "rings", "walker"] as const) {
-      this.groups[name] = new THREE.Group();
-      this.scene.add(this.groups[name]);
-    }
     this.walker = new THREE.Mesh(new THREE.SphereGeometry(0.09, 20, 14), new THREE.MeshBasicMaterial({ color: C.walk }));
     this.groups.walker.add(this.walker);
 
     this.buildGround();
     this.rebuildForRadius();
-    this.listenForProbes(canvas);
-
-    new ResizeObserver(() => this.resize(host)).observe(host);
-    let last = performance.now();
-    this.renderer.setAnimationLoop((now) => {
-      this.frame(Math.min(0.05, (now - last) / 1000));
-      last = now;
-    });
+    this.onClick((ray) => this.probe(ray));
+    this.start();
   }
 
-  // ---------- public API: what steps (and later the tutor) can do ----------
+  // ---------- the lesson page's API ----------
 
-  onChange(fn: (c: SceneChange) => void) {
-    this.listeners.push(fn);
+  setTools(tools: ReadonlySet<string>) {
+    this.probeTool = tools.has("probe");
+    this.probesOn = true;
+    this.setPicking(this.probeTool);
   }
 
-  setLayers(layers: Layer[]) {
-    this.visible.clear();
-    for (const l of layers) this.visible.add(l);
-    this.applyVisibility();
+  protected applyOwn(action: SceneAction) {
+    if (action.type === "setRadius") this.setRadius(action.value);
   }
 
-  setView(view: View) {
-    this.apply({ type: "camera", view });
+  redrawsTools(c: SceneChange) {
+    return c.kind === "walk_done";
   }
 
-  enableProbes(on: boolean) {
-    this.probeTool = on;
-  }
-
-  apply(action: SceneAction) {
-    switch (action.type) {
-      case "showLayer":
-        if (action.on) this.visible.add(action.layer);
-        else this.visible.delete(action.layer);
-        this.applyVisibility();
-        break;
-      case "highlight":
-        this.pulses.push({ target: action.target, t: 0 });
-        break;
-      case "annotate":
-        this.annotate(action.at, action.text);
-        break;
-      case "setRadius":
-        this.setRadius(action.value);
-        break;
-      case "camera":
-        this.moveCamera(this.viewPosition(action.view), this.fit().target);
-        break;
-      case "readout":
-        break; // readouts are page UI, handled by the step runner
+  toolControls(tools: ReadonlySet<string>, ui: ToolUI): HTMLElement[] {
+    const out: HTMLElement[] = [];
+    if (tools.has("probe")) {
+      const wheels = ui.button("Paddle wheels", Fan, () => {
+        this.probesOn = !this.probesOn;
+        wheels.setAttribute("aria-pressed", String(this.probesOn));
+        this.setPicking(this.probesOn);
+      }, { pressed: this.probesOn });
+      wheels.dataset.tip = "Click the plane to drop one";
+      out.push(wheels, ui.button("Clear wheels", Eraser, () => this.clearProbes(), { iconOnly: true }));
     }
+    if (tools.has("rings")) out.push(ui.slider("Rings", Disc3, { min: 2, max: 24, step: 1, value: this.state.rings }, (v) => this.setRings(v), String));
+    if (tools.has("radius")) {
+      const [lo, hi] = this.lesson.region.radiusRange;
+      out.push(ui.slider("Radius", Ruler, { min: lo, max: hi, step: 0.05, value: this.state.radius }, (v) => this.setRadius(v), (v) => v.toFixed(2)));
+    }
+    if (tools.has("walk")) out.push(ui.button(this.state.walk.laps ? "Walk again" : "Walk round C", Footprints, () => this.startWalk(), { cls: "go" }));
+    return out;
   }
 
-  clearMarks() {
-    for (const c of [...this.groups.marks.children]) {
-      c.removeFromParent();
-      if (c instanceof CSS2DObject) c.element.remove();
+  readouts(on: ReadonlySet<string>, tools: ReadonlySet<string>): [string, string][] {
+    const s = this.state;
+    const walking = s.walk.progress > 0 && s.walk.progress < 1;
+    const items: [string, string][] = [];
+    if (on.has("circulation")) {
+      const v = walking || !s.walk.laps ? this.walked : this.circulation;
+      items.push([walking ? "Walked so far" : "Circulation round C", v.toFixed(3)]);
     }
+    if (on.has("volume")) items.push(["Volume under the bowl", this.volume.toFixed(3)]);
+    if (items.length && tools.has("radius")) items.push(["Radius", s.radius.toFixed(2)]);
+    return items;
   }
 
   setRadius(value: number) {
@@ -215,10 +177,6 @@ export class MathScene {
 
   // ---------- building ----------
 
-  private emit(c: SceneChange) {
-    for (const fn of this.listeners) fn(c);
-  }
-
   private curlAt(x: number, y: number) {
     return curl(this.lesson.field, x, y);
   }
@@ -243,15 +201,6 @@ export class MathScene {
     return new THREE.Color(C.neu).lerp(new THREE.Color(C.pos), Math.pow(t, 0.6));
   }
 
-  private static clear(g: THREE.Group) {
-    for (const c of [...g.children]) {
-      c.removeFromParent();
-      c.traverse((o) => {
-        if (o instanceof THREE.Mesh || o instanceof THREE.LineSegments) o.geometry.dispose();
-      });
-    }
-  }
-
   private buildGround() {
     const E = this.lesson.extent;
     const grid: THREE.Vector3[] = [];
@@ -264,14 +213,8 @@ export class MathScene {
       new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(grid), new THREE.LineBasicMaterial({ color: C.grid })),
       new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(axes), new THREE.LineBasicMaterial({ color: C.axis })),
     );
-    for (const [text, p] of [["x", V(E + 0.55, 0)], ["y", V(0, E + 0.55)]] as const) {
-      const el = document.createElement("div");
-      el.className = "axis-label";
-      el.textContent = text;
-      const o = new CSS2DObject(el);
-      o.position.copy(p);
-      this.groups.ground.add(o);
-    }
+    this.label(V(E + 0.55, 0), "x", this.groups.ground);
+    this.label(V(0, E + 0.55), "y", this.groups.ground);
   }
 
   private rebuildForRadius() {
@@ -293,7 +236,7 @@ export class MathScene {
 
   private buildArrows() {
     const g = this.groups.arrows;
-    MathScene.clear(g);
+    BaseScene.clear(g);
     const E = this.lesson.extent - 0.2;
     const n = 17;
     const step = (2 * E) / (n - 1);
@@ -337,7 +280,7 @@ export class MathScene {
 
   private buildRegion() {
     const g = this.groups.region;
-    MathScene.clear(g);
+    BaseScene.clear(g);
     const disk = new THREE.Mesh(new THREE.CircleGeometry(this.state.radius, 96), this.mat.region);
     disk.rotation.x = -Math.PI / 2;
     disk.position.y = 0.004;
@@ -346,7 +289,7 @@ export class MathScene {
 
   private buildBoundary() {
     const g = this.groups.boundary;
-    MathScene.clear(g);
+    BaseScene.clear(g);
     const R = this.state.radius;
     const pts = Array.from({ length: 200 }, (_, i) => {
       const t = (2 * Math.PI * i) / 200;
@@ -365,7 +308,7 @@ export class MathScene {
 
   private buildSolid() {
     const g = this.groups.solid;
-    MathScene.clear(g);
+    BaseScene.clear(g);
     const R = this.state.radius;
     const ns = 40, nt = 160;
     const pos: number[] = [], col: number[] = [], idx: number[] = [];
@@ -405,7 +348,7 @@ export class MathScene {
   /** Concentric shells whose heights are the mean curl round each ring. */
   private buildRings() {
     const g = this.groups.rings;
-    MathScene.clear(g);
+    BaseScene.clear(g);
     const n = this.state.rings, R = this.state.radius, gap = Math.min(0.02, R / n / 6);
     for (let i = 0; i < n; i++) {
       const r0 = (R * i) / n + (i ? gap : 0), r1 = (R * (i + 1)) / n - gap, rm = (r0 + r1) / 2;
@@ -429,7 +372,7 @@ export class MathScene {
 
   private placeWheels() {
     const g = this.groups.wheels;
-    MathScene.clear(g);
+    BaseScene.clear(g);
     this.wheels = [];
     const blade = new THREE.BoxGeometry(0.34, 0.03, 0.035);
     const hub = new THREE.CylinderGeometry(0.03, 0.03, 0.12, 10);
@@ -451,10 +394,7 @@ export class MathScene {
     }
   }
 
-  private applyVisibility() {
-    for (const l of ["arrows", "region", "boundary", "wheels", "solid", "rings", "walker"] as const) {
-      this.groups[l].visible = this.visible.has(l);
-    }
+  protected onLayers() {
     // With rings shown, fade the smooth bowl so the shells read as its slices.
     const ringsOn = this.visible.has("rings");
     this.mat.solid.opacity = ringsOn ? 0.18 : 0.92;
@@ -463,35 +403,17 @@ export class MathScene {
     this.placeWheels();
   }
 
-  private annotate(at: [number, number, number], text: string) {
-    const el = document.createElement("div");
-    el.className = "note";
-    el.textContent = text;
-    const o = new CSS2DObject(el);
-    o.position.copy(V(at[0], at[1], at[2]));
-    o.center.set(0, 1);
-    this.groups.marks.add(o);
-  }
-
-  private listenForProbes(canvas: HTMLCanvasElement) {
-    const ray = new THREE.Raycaster();
-    const ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
-    let down: [number, number] | null = null;
-    canvas.addEventListener("pointerdown", (e) => (down = [e.clientX, e.clientY]));
-    canvas.addEventListener("pointerup", (e) => {
-      if (!this.probeTool || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
-      const r = canvas.getBoundingClientRect();
-      ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
-      const hit = ray.ray.intersectPlane(ground, new THREE.Vector3());
-      if (!hit) return;
-      const x = hit.x, y = -hit.z, E = this.lesson.extent;
-      if (Math.abs(x) > E || Math.abs(y) > E) return;
-      const probe = { x, y, curl: this.curlAt(x, y) };
-      this.state.probes.push(probe);
-      if (this.state.probes.length > MAX_PROBES) this.state.probes.shift();
-      this.placeWheels();
-      this.emit({ kind: "probe", ...probe });
-    });
+  private probe(ray: THREE.Ray) {
+    if (!this.probeTool || !this.probesOn) return;
+    const hit = ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), new THREE.Vector3());
+    if (!hit) return;
+    const x = hit.x, y = -hit.z, E = this.lesson.extent;
+    if (Math.abs(x) > E || Math.abs(y) > E) return;
+    const probe = { x, y, curl: this.curlAt(x, y) };
+    this.state.probes.push(probe);
+    if (this.state.probes.length > MAX_PROBES) this.state.probes.shift();
+    this.placeWheels();
+    this.emit({ kind: "probe", ...probe });
   }
 
   // ---------- per frame ----------
@@ -506,30 +428,17 @@ export class MathScene {
     };
   }
 
-  private viewPosition(view: View) {
+  protected viewTarget() {
+    return this.fit().target;
+  }
+
+  protected viewPosition(view: View) {
     const v = VIEWS[view];
-    const { target: t, scale } = this.fit();
-    const d = v.dist * scale;
-    return new THREE.Vector3(
-      t.x + d * Math.cos(v.el) * Math.sin(v.az),
-      t.y + d * Math.sin(v.el),
-      t.z + d * Math.cos(v.el) * Math.cos(v.az),
-    );
+    const { target, scale } = this.fit();
+    return this.orbit(target, v.az, v.el, v.dist * scale);
   }
 
-  private moveCamera(to: THREE.Vector3, toTarget: THREE.Vector3) {
-    this.camTween = { from: this.camera.position.clone(), to, fromTarget: this.controls.target.clone(), toTarget, t: 0 };
-  }
-
-  private resize(host: HTMLElement) {
-    const w = host.clientWidth, h = host.clientHeight;
-    this.renderer.setSize(w, h, false);
-    this.labels.setSize(w, h);
-    this.camera.aspect = w / h;
-    this.camera.updateProjectionMatrix();
-  }
-
-  private frame(dt: number) {
+  protected tick(dt: number, glow: Map<FieldTarget, number>) {
     for (const w of this.wheels) w.obj.rotation.y += w.omega * dt * 1.2;
 
     const R = this.state.radius, n = this.cum.length - 1;
@@ -547,28 +456,10 @@ export class MathScene {
     const t = (2 * Math.PI * i) / n;
     this.walker.position.copy(V(R * Math.cos(t), R * Math.sin(t), 0.1));
 
-    if (this.camTween) {
-      this.camTween.t = Math.min(1, this.camTween.t + dt / 0.8);
-      const k = 1 - (1 - this.camTween.t) ** 3;
-      this.camera.position.lerpVectors(this.camTween.from, this.camTween.to, k);
-      this.controls.target.lerpVectors(this.camTween.fromTarget, this.camTween.toTarget, k);
-      if (this.camTween.t >= 1) this.camTween = null;
-    }
-
-    this.mat.edge.color.set(C.ink);
-    this.mat.region.color.set(C.region);
-    this.mat.solid.emissive.set(0x000000);
-    this.pulses = this.pulses.filter((p) => (p.t += dt) < 2.4);
-    for (const p of this.pulses) {
-      const k = Math.sin((Math.PI * p.t) / 1.2) ** 2;
-      const glow = new THREE.Color(C.walk);
-      if (p.target === "boundary" || p.target === "rim") this.mat.edge.color.lerp(glow, k);
-      if (p.target === "region") this.mat.region.color.lerp(glow, k * 0.7);
-      if (p.target === "solid") this.mat.solid.emissive.copy(glow.multiplyScalar(0.35 * k));
-    }
-
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
-    this.labels.render(this.scene, this.camera);
+    const hi = new THREE.Color(C.walk);
+    const rim = Math.max(glow.get("boundary") ?? 0, glow.get("rim") ?? 0);
+    this.mat.edge.color.set(C.ink).lerp(hi, rim);
+    this.mat.region.color.set(C.region).lerp(hi, (glow.get("region") ?? 0) * 0.7);
+    this.mat.solid.emissive.copy(hi).multiplyScalar(0.35 * (glow.get("solid") ?? 0));
   }
 }

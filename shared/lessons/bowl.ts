@@ -1,0 +1,203 @@
+import type { LessonOfKind } from "../lesson.ts";
+import type { SolidScene } from "../scenes/solid.ts";
+
+const TAU = 2 * Math.PI;
+
+const bowl: SolidScene = {
+  kind: "solid",
+  coords: "cyl",
+  order: [
+    { v: "theta", lo: () => 0, hi: () => TAU, loTex: "0", hiTex: "2\\pi" },
+    { v: "r", lo: () => 0, hi: (_, h) => Math.sqrt(h), loTex: "0", hiTex: "\\sqrt h" },
+    {
+      v: "z",
+      lo: ({ r = 0 }) => r * r,
+      hi: (_, h) => h,
+      loTex: "r^2",
+      hiTex: "h",
+      loName: "the bowl",
+      hiName: "the water's surface",
+    },
+  ],
+  param: { name: "the water level h", tex: "h", value: 4, range: [0.5, 4.5] },
+  ranges: { theta: [0, TAU], r: [0, 2.6], z: [-0.4, 5.6] },
+  skewer: { theta: 0.5, r: 1.2 },
+  palette: { enter: 0x7fb4d9, exit: 0x4f9fd8, side: 0x7fb4d9, cut: 0xa9d2ee },
+  props: [
+    {
+      // The bowl itself, z = x² + y², up to its rim at height 5.
+      at: (a, b) => {
+        const r = a * Math.sqrt(5), t = TAU * b;
+        return [r * Math.cos(t), r * Math.sin(t), r * r];
+      },
+      color: 0xd8d2c8,
+      opacity: 0.25,
+    },
+  ],
+  extent: 3,
+};
+
+export const waterBowl: LessonOfKind<"solid"> = {
+  id: "water-bowl",
+  title: "How much water is in the bowl?",
+  topic: "Triple integrals in cylindrical coordinates",
+  section: "15.7",
+  hook: "A bowl shaped like a paraboloid, filled with water. How much water is in it?",
+  intro: "Here's a bowl of water. We're going to find out exactly how much water it holds.",
+  problem:
+    "A bowl has the shape of the paraboloid $z = x^2 + y^2$, and it's filled with water up to height $z = 4$. Find the volume of the water.",
+  outro:
+    "The water's volume is $\\int_0^{2\\pi}\\int_0^2\\int_{r^2}^4 r\\,dz\\,dr\\,d\\theta = 8\\pi \\approx 25.1$. In general, at depth $h$ it's $\\tfrac{\\pi h^2}{2}$.",
+  background:
+    "A triple integral $\\iiint_E f\\,dV$ adds up $f$ over a solid region $E$; with $f = 1$ it gives the volume of $E$.\n\n" +
+    "To compute one, you describe $E$ with bounds: the innermost variable runs between two surfaces, the next between two curves, the outermost between two numbers. Finding those bounds is usually the hard part, and it's a matter of seeing the solid.\n\n" +
+    "Cylindrical coordinates $(r, \\theta, z)$ use polar coordinates in the $xy$-plane and keep $z$: $x = r\\cos\\theta$, $y = r\\sin\\theta$, $z = z$. They suit anything round about the $z$-axis.",
+  scene: bowl,
+  steps: [
+    {
+      id: "straw",
+      title: "Push a straw in",
+      intro: "Start with a single straw pushed straight down into the water.",
+      prompt:
+        "The skewer is a straw pushed straight down into the water, at distance $r$ from the middle. It enters at the water's surface, $z = 4$, and stops when it hits the bowl. Move it with the sliders. At what height does it hit the bowl? Type it in terms of $r$.",
+      goal: "Find the inner bounds r² ≤ z ≤ 4 from where a vertical line enters and leaves the solid, and write the bowl as z = r².",
+      hints: [
+        "Try a few values of $r$ and watch where the straw stops. At $r = 1$? At $r = 2$?",
+        "The bowl is $z = x^2 + y^2$. In cylindrical coordinates, what is $x^2 + y^2$?",
+      ],
+      insight: "The straw runs from the bowl, $z = r^2$, up to the surface, $z = 4$. Those are the bounds on $z$: $r^2 \\le z \\le 4$.",
+      explain:
+        "For the innermost integral, imagine a line through the solid in the direction of that variable, here a vertical line. It enters the solid through one surface and leaves through another. Those two surfaces, written as functions of the outer variables, are the bounds.\n\n" +
+        "In cylindrical coordinates, $x^2 + y^2 = r^2\\cos^2\\theta + r^2\\sin^2\\theta = r^2$.",
+      layers: ["solid", "props", "skewer"],
+      tools: ["skewer"],
+      onEnter: [{ type: "camera", view: "default" }, { type: "readout", name: "skewer", on: true }],
+      answer: {
+        kind: "expression",
+        vars: ["r"],
+        target: "r^2",
+        misconceptions: [
+          { expr: "sqrt(r)", feedback: "Check with the slider: at $r = 2$, how high does the straw stop?" },
+          { expr: "4 - r^2", feedback: "That's how deep the water is above the bowl there. The question is the height where the straw stops." },
+          { expr: "r", feedback: "Check with the slider: at $r = 2$, the straw stops at height 4, not 2." },
+        ],
+      },
+      onSolved: [{ type: "highlight", target: "enter" }],
+    },
+    {
+      id: "edge",
+      title: "How wide is the water?",
+      intro: "Now slide the straw outward.",
+      prompt:
+        "Slide the straw outward. Past some distance it misses the water entirely. What's the largest $r$ where the straw still gets wet?",
+      goal: "The water's shadow on the xy-plane is the disk r ≤ 2, where the bowl reaches the surface: r² = 4.",
+      hints: [
+        "The straw is in water as long as the bowl is below the surface: $r^2 \\le 4$.",
+        "The water's edge is where the bowl meets the surface.",
+      ],
+      insight: "The water reaches out to $r = 2$, where the bowl meets the surface: $r^2 = 4$. Seen from above, it's the disk $0 \\le r \\le 2$, $0 \\le \\theta \\le 2\\pi$.",
+      explain:
+        "After the inner bounds, the remaining bounds describe the solid's shadow: its projection onto the $xy$-plane. Every straw that gets wet passes through the shadow, and every point of the shadow has a straw.\n\n" +
+        "The shadow's edge is where the top and bottom surfaces meet, so set them equal.",
+      layers: ["solid", "props", "skewer", "shadow"],
+      tools: ["skewer"],
+      onEnter: [{ type: "readout", name: "skewer", on: true }, { type: "highlight", target: "shadow" }],
+      answer: {
+        kind: "number",
+        target: 2,
+        tolerance: 0.01,
+        misconceptions: [
+          { value: 4, feedback: "That's the height of the surface. How far out is the bowl at height 4?" },
+          { value: Math.sqrt(5), feedback: "That's the rim of the bowl, but the water stops lower." },
+          { value: 16, feedback: "If $r^2 = 4$, what is $r$?" },
+        ],
+      },
+    },
+    {
+      id: "box",
+      title: "Why the extra r?",
+      intro: "Now the little box that the integral adds up.",
+      prompt:
+        "The integral adds up small boxes $dV$, each between $r$ and $r + dr$, $\\theta$ and $\\theta + d\\theta$, $z$ and $z + dz$. Move the straw out and back and watch the box. How long are its three edges?",
+      goal: "See that the box's arc edge has length r dθ, so dV = r dz dr dθ: boxes far from the axis are bigger, like the outside of a merry-go-round.",
+      hints: [
+        "Watch the curved edge as you move the straw outward. Does it stay the same length?",
+        "On a merry-go-round, a horse on the outside travels further each turn than one near the middle. An arc of angle $d\\theta$ at radius $r$ is how long?",
+      ],
+      insight: "The arc at radius $r$ is $r\\,d\\theta$ long, so $dV = dr \\cdot r\\,d\\theta \\cdot dz = r\\,dz\\,dr\\,d\\theta$. That $r$ is the extra $r$ in cylindrical coordinates.",
+      explain:
+        "Arc length on a circle of radius $r$ is $s = r\\theta$, with $\\theta$ in radians. So a change $d\\theta$ in angle moves you $r\\,d\\theta$ along the circle.\n\n" +
+        "That's why the same $d\\theta$ sweeps out more space far from the axis than near it.",
+      layers: ["solid", "props", "skewer", "element"],
+      tools: ["skewer"],
+      onEnter: [{ type: "readout", name: "element", on: true }, { type: "highlight", target: "element" }],
+      answer: {
+        kind: "choice",
+        correct: "rdtheta",
+        options: [
+          { id: "plain", label: "$dr$, $d\\theta$, $dz$", feedback: "Move the straw out: does the curved edge stay the same length?" },
+          { id: "rdtheta", label: "$dr$, $r\\,d\\theta$, $dz$" },
+          { id: "rdr", label: "$r\\,dr$, $r\\,d\\theta$, $dz$", feedback: "Moving the straw out, watch the edge that points outward. Does it grow?" },
+        ],
+      },
+    },
+    {
+      id: "volume",
+      title: "Add it all up",
+      intro: "Now put the pieces together.",
+      prompt:
+        "So the water's volume is $V = \\int_0^{2\\pi}\\int_0^2\\int_{r^2}^4 r\\,dz\\,dr\\,d\\theta$. Sweep $\\theta$ round to watch the slices fill the bowl, then evaluate the integral.",
+      goal: "Evaluate the iterated integral: ∫ r(4 − r²) dr from 0 to 2 is 4, times 2π gives 8π.",
+      hints: [
+        "Inside first: $\\int_{r^2}^4 r\\,dz = r(4 - r^2)$.",
+        "Then $\\int_0^2 (4r - r^3)\\,dr = 8 - 4$.",
+        "Finally the $\\theta$ integral multiplies by $2\\pi$.",
+      ],
+      insight: "$\\int_0^2 r(4 - r^2)\\,dr = 4$, and $\\theta$ goes once round, so $V = 2\\pi \\cdot 4 = 8\\pi \\approx 25.1$.",
+      explain:
+        "An iterated integral is worked from the inside out: integrate with respect to the innermost variable, treating the others as constants, then put in its bounds; repeat.\n\n" +
+        "When nothing depends on $\\theta$, the $\\theta$ integral just multiplies by the angle swept: $2\\pi$ for a full turn.",
+      layers: ["solid", "props", "sheet"],
+      tools: ["sweep"],
+      onEnter: [{ type: "setSweep", value: 0.25 }],
+      answer: {
+        kind: "number",
+        target: 8 * Math.PI,
+        tolerance: 0.002,
+        misconceptions: [
+          { value: (32 * Math.PI) / 3, feedback: "Did you include the $r$ from $dV$? The integrand is $r$, not $1$." },
+          { value: 16 * Math.PI, feedback: "That's a whole cylinder of radius 2 and height 4. The water's bottom is the bowl, $z = r^2$, not $z = 0$." },
+          { value: 4, feedback: "That's the $r$ integral. Now the $\\theta$ integral." },
+        ],
+      },
+      onSolved: [{ type: "setSweep", value: 1 }, { type: "readout", name: "volume", on: true }],
+    },
+    {
+      id: "half",
+      title: "Half as deep",
+      intro: "Last one. Predict first, then check.",
+      prompt:
+        "If you pour water out until it's half as deep, $h = 2$ instead of $4$, what fraction of the water is left? Predict first, then drag the water level to check.",
+      goal: "V(h) = πh²/2, so halving the depth leaves a quarter of the water: the surface shrinks as well as the depth.",
+      hints: [
+        "Two things shrink when the water drops: its depth, and how wide its surface is.",
+        "Redo the integral with $h$ in place of $4$: $r$ goes to $\\sqrt h$.",
+      ],
+      insight: "$V(h) = \\int_0^{2\\pi}\\int_0^{\\sqrt h} r(h - r^2)\\,dr\\,d\\theta = \\tfrac{\\pi h^2}{2}$, so half the depth leaves a quarter of the water. A bowl half full by depth is only a quarter full.",
+      layers: ["solid", "props"],
+      tools: ["param"],
+      onEnter: [{ type: "readout", name: "volume", on: true }, { type: "readout", name: "param", on: true }],
+      answer: {
+        kind: "number",
+        target: 0.25,
+        tolerance: 0.01,
+        misconceptions: [
+          { value: 0.5, feedback: "Half the depth, but is the water's surface the same size as before?" },
+          { value: 0.125, feedback: "Close in spirit, but check with the slider. Does the volume go as $h^3$?" },
+          { value: 2 * Math.PI, feedback: "That's the volume left. What fraction of $8\\pi$ is it?" },
+        ],
+      },
+      onSolved: [{ type: "setParam", value: 2 }],
+    },
+  ],
+};

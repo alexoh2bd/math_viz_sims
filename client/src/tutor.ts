@@ -1,5 +1,5 @@
 import type { SceneAction } from "../../shared/lesson.ts";
-import type { SceneTask } from "../../shared/tasks.ts";
+import type { SceneTask } from "../../shared/scenes/spec.ts";
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
 

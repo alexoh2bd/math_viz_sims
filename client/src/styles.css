@@ -241,3 +241,23 @@ button { -webkit-tap-highlight-color: transparent; }
   .chat { border-right: 0; border-top: 1px solid var(--line); min-height: 0; }
   .toolbar { overflow-x: auto; }
 }
+
+/* The textbook's explanation and the lesson's background: a card for reading, set apart from the conversation. */
+.msg.explain .body { padding: 10px 14px 12px; border-radius: 10px; background: var(--sunken); line-height: 1.55; }
+.msg.explain .tag { color: var(--muted); }
+.offer { display: flex; padding-left: 36px; animation: rise 300ms var(--ease) both; }
+.chip.ghost { display: inline-flex; align-items: center; gap: 6px; height: 28px; font-size: 13px; color: var(--muted); background: transparent; }
+.chip.ghost svg { width: 14px; height: 14px; stroke-width: 1.7; }
+.chip .katex { font-size: 1.02em; }
+
+/* Labels drawn in the scene. */
+.axis-label .katex, .scene-tag .katex { font-size: 1em; }
+.contour-label { padding: 0 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.7); font: 500 10px var(--mono); color: #5b4b3a; }
+.scene-tag { padding: 1px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.85); font: 500 13px var(--mono); color: var(--ink); }
+.scene-tag.east { color: #d9480f; }
+.scene-tag.north { color: #2b8a3e; }
+.scene-tag.grad { color: #3b5bdb; }
+.scene-tag.box { font-size: 12px; color: var(--coral-ink); }
+.note.small { font-size: 11px; }
+.note .katex { font-size: 1.05em; }
+.readout .label .katex { font-size: 1.02em; color: var(--ink); }

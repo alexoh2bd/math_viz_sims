@@ -17,7 +17,7 @@ const CODE_LENGTH = 6;
 
 export type ClassSummary = { id: string; name: string; code: string; students: number; lessons: string[] };
 export type ClassDetail = ClassSummary & { roster: { id: string; name: string; email: string; joinedAt: string }[] };
-export type CatalogLesson = { id: string; title: string; steps: { id: string; title: string }[] };
+export type CatalogLesson = { id: string; title: string; topic: string; section: string; hook: string; steps: { id: string; title: string }[] };
 export type Assignment = {
   classId: string;
   className: string;
@@ -37,7 +37,14 @@ function newCode(db: DatabaseSync): string {
   }
 }
 
-const catalogEntry = (l: Lesson): CatalogLesson => ({ id: l.id, title: l.title, steps: l.steps.map((s) => ({ id: s.id, title: s.title })) });
+const catalogEntry = (l: Lesson): CatalogLesson => ({
+  id: l.id,
+  title: l.title,
+  topic: l.topic,
+  section: l.section,
+  hook: l.hook,
+  steps: l.steps.map((s) => ({ id: s.id, title: s.title })),
+});
 
 async function body(c: Context): Promise<Record<string, unknown>> {
   const b: unknown = await c.req.json().catch(() => null);

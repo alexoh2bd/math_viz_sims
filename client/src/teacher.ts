@@ -4,7 +4,7 @@
 //
 // The address says what's open: #<class>/<lesson>/<student>, each part optional.
 
-import { Check, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, Play, Plus, RotateCcw, X } from "lucide";
+import { BookOpen, Check, Circle, CircleCheck, CircleDashed, Copy, Lightbulb, LogOut, Play, Plus, RotateCcw, X } from "lucide";
 import type { CatalogLesson, ClassDetail, ClassSummary } from "../../server/classes.ts";
 import type { Report, ReplaySession, StepSummary, StudentStep } from "../../shared/report.ts";
 import { ago, api, ApiError, authPage, brand, button, duration, el, icon, me, showFailure, signOut, type User } from "./account.ts";
@@ -334,6 +334,7 @@ function stepBlock(s: StepSummary, i: number, total: number) {
     `${s.solved}/${total} solved`,
     s.medianSeconds === null ? null : `median ${duration(s.medianSeconds)}`,
     s.hints ? `${s.hints} ${s.hints === 1 ? "hint" : "hints"} from ${s.studentsUsingHints} ${s.studentsUsingHints === 1 ? "student" : "students"}` : null,
+    s.studentsExplained ? `${s.studentsExplained} read the explanation` : null,
   ].filter(Boolean);
 
   const groups = s.wrongAnswers.length
@@ -393,8 +394,9 @@ async function openDrawer(classId: string, lessonId: string, studentId: string) 
   drawer().dataset.open = "";
 }
 
-const TONE: Record<"hint" | "wrong" | "right", [string, typeof Check]> = {
+const TONE: Record<"hint" | "wrong" | "right" | "explain", [string, typeof Check]> = {
   hint: ["Hint", Lightbulb],
+  explain: ["Explanation", BookOpen],
   wrong: ["Not quite", RotateCcw],
   right: ["Correct", Check],
 };

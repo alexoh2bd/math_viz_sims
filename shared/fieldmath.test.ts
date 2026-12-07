@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { circulationAlongCircle, curl, curlVolumeOverDisk } from "./fieldmath.ts";
 import { cubicSwirl } from "./lessons/cubic-swirl.ts";
 
-const f = cubicSwirl.field;
+const f = cubicSwirl.scene.field;
 
 describe("cubic swirl", () => {
   it("has curl 3x² + 3y²", () => {

@@ -1,6 +1,7 @@
-import { LAYERS, type Lesson, type SceneAction, TARGETS, VIEWS } from "../shared/lesson.ts";
+import { type Lesson, type SceneAction, VIEWS } from "../shared/lesson.ts";
 import { lessons } from "../shared/lessons/index.ts";
-import { type SceneTask, TASK_KINDS, taskRange } from "../shared/tasks.ts";
+import { specFor } from "../shared/scenes/index.ts";
+import { type Args, isNum, type SceneTask, type ToolDef } from "../shared/scenes/spec.ts";
 
 const MAX_ROUNDS = 3;
 const MAX_HISTORY = 40;
@@ -94,7 +95,7 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
   let taskSet = false;
   let wrote = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const { text, toolCalls } = await model.streamChat({ system, messages, tools: TOOLS, onText: (t) => send({ type: "text", text: t }) });
+    const { text, toolCalls } = await model.streamChat({ system, messages, tools: toolsFor(lesson), onText: (t) => send({ type: "text", text: t }) });
     if (text) wrote = true;
     if (!toolCalls.length) return;
     messages.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
@@ -126,89 +127,94 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
 
 // ---------- scene tools ----------
 
-const TOOLS: ChatTool[] = [
-  tool("highlight", "Make part of the scene pulse so the learner looks at it.", {
-    target: { type: "string", enum: [...TARGETS], description: "region: the disk D; boundary or rim: the circle C; solid: the curl solid over D" },
-  }),
-  tool("annotate", "Pin a short label in the scene at a point (x, y on the plane, z = height).", {
-    x: { type: "number" }, y: { type: "number" }, z: { type: "number" },
-    text: { type: "string", description: "At most 40 characters." },
-  }),
-  tool("camera", "Turn the camera to a preset view.", { view: { type: "string", enum: [...VIEWS] } }),
-  tool("set_radius", "Change the radius of the circle C.", { value: { type: "number" } }),
-  tool("show_layer", "Show or hide a layer of the scene.", { layer: { type: "string", enum: [...LAYERS] }, on: { type: "boolean" } }),
-  tool(
-    "ask_in_scene",
-    "Give the learner one small hands-on task, shown as a card over the scene; the tool it needs appears for them. " +
-      "wheel: drop a paddle wheel whose distance from the centre is between min and max. " +
-      "radius: drag the radius of C to between min and max. rings: set the number of rings to between min and max. " +
-      "walk: walk once round C (no bounds). Leave out a bound to leave that side open. " +
-      "A task is one action, done the first time it happens, so use the bounds to say where (a wheel at the centre: max 0.15; near the rim of the unit circle: min 0.85, max 1). " +
-      "For a second action, set another task after the learner has done the first.",
+/** The tutor's tools for a lesson: the ones every scene has, then the scene kind's own. */
+export function toolsFor(lesson: Lesson): ChatTool[] {
+  const spec = specFor(lesson);
+  const targets = Object.entries(spec.targets as Record<string, string>);
+  const common: ToolDef[] = [
     {
+      name: "highlight",
+      description: "Make part of the scene pulse so the learner looks at it.",
+      properties: { target: { type: "string", enum: targets.map(([t]) => t), description: targets.map(([t, d]) => `${t}: ${d}`).join("; ") } },
+    },
+    {
+      name: "annotate",
+      description: "Pin a short label in the scene at a point (x, y on the plane, z = height).",
+      properties: { x: { type: "number" }, y: { type: "number" }, z: { type: "number" }, text: { type: "string", description: "At most 40 characters." } },
+    },
+    { name: "camera", description: "Turn the camera to a preset view.", properties: { view: { type: "string", enum: [...VIEWS] } } },
+    { name: "show_layer", description: "Show or hide a layer of the scene.", properties: { layer: { type: "string", enum: [...spec.layers] }, on: { type: "boolean" } } },
+  ];
+  const ask: ToolDef = {
+    name: "ask_in_scene",
+    description:
+      "Give the learner one small hands-on task, shown as a card over the scene; the tool it needs appears for them. " +
+      spec.tasks.describe(lesson) +
+      " For a second action, set another task after the learner has done the first.",
+    properties: {
       prompt: { type: "string", description: "The task as the learner reads it, at most 80 characters, e.g. \"Drop a wheel right at the centre\"." },
-      kind: { type: "string", enum: [...TASK_KINDS] },
+      kind: { type: "string", enum: [...spec.tasks.kinds] },
       min: { type: "number" },
       max: { type: "number" },
+      x: { type: "number" },
+      y: { type: "number" },
     },
-    ["prompt", "kind"],
-  ),
-];
+    required: ["prompt", "kind"],
+  };
+  return [...common, ...spec.tools(lesson), ask].map((t) => ({
+    type: "function",
+    function: { name: t.name, description: t.description, parameters: { type: "object", properties: t.properties, required: t.required ?? Object.keys(t.properties) } },
+  }));
+}
 
-function tool(name: string, description: string, properties: Record<string, object>, required = Object.keys(properties)): ChatTool {
-  return { type: "function", function: { name, description, parameters: { type: "object", properties, required } } };
+function parseArgs(raw: string): Args | string {
+  try {
+    const a: unknown = JSON.parse(raw || "{}");
+    return a && typeof a === "object" ? (a as Args) : "arguments must be an object";
+  } catch {
+    return "arguments were not valid JSON";
+  }
 }
 
 /** Checks an ask_in_scene call against the lesson. Returns the task, or why it was refused. */
 export function toTask(lesson: Lesson, rawArgs: string): SceneTask | string {
-  let a: Record<string, unknown>;
-  try {
-    a = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
-  } catch {
-    return "arguments were not valid JSON";
-  }
+  const a = parseArgs(rawArgs);
+  if (typeof a === "string") return a;
+  const spec = specFor(lesson);
   const prompt = typeof a.prompt === "string" ? a.prompt.trim() : "";
   if (!prompt || prompt.length > 100) return "prompt must be a short text, at most 80 characters";
-  if (typeof a.kind !== "string" || !(TASK_KINDS as readonly string[]).includes(a.kind)) return `kind must be one of ${TASK_KINDS.join(", ")}`;
-  const kind = a.kind as SceneTask["kind"];
-  if (kind === "walk") return { prompt, kind, min: 0, max: 0 };
-  const [lo, hi] = taskRange(lesson, kind);
-  const min = a.min ?? lo, max = a.max ?? hi;
-  if (typeof min !== "number" || typeof max !== "number" || !Number.isFinite(min) || !Number.isFinite(max)) return "min and max must be numbers";
-  if (min < lo || max > hi || min > max) return `bounds must satisfy ${lo} <= min <= max <= ${Number(hi.toFixed(2))}`;
-  return { prompt, kind, min, max };
+  if (typeof a.kind !== "string" || !spec.tasks.kinds.includes(a.kind)) return `kind must be one of ${spec.tasks.kinds.join(", ")}`;
+  return spec.tasks.parse(lesson, a.kind, prompt, a);
 }
 
 /** Checks a tool call against the lesson. Returns the scene action, or why it was refused. */
 export function toAction(lesson: Lesson, name: string, rawArgs: string): SceneAction | string {
-  let a: Record<string, unknown>;
-  try {
-    a = JSON.parse(rawArgs || "{}") as Record<string, unknown>;
-  } catch {
-    return "arguments were not valid JSON";
-  }
-  const isNum = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
-  const oneOf = <T extends string>(list: readonly T[], v: unknown): v is T => typeof v === "string" && (list as readonly string[]).includes(v);
+  const a = parseArgs(rawArgs);
+  if (typeof a === "string") return a;
+  const spec = specFor(lesson);
+  const oneOf = (list: readonly string[], v: unknown): v is string => typeof v === "string" && list.includes(v);
+  const targets = Object.keys(spec.targets as Record<string, string>);
   switch (name) {
     case "highlight":
-      return oneOf(TARGETS, a.target) ? { type: "highlight", target: a.target } : `target must be one of ${TARGETS.join(", ")}`;
+      return oneOf(targets, a.target) ? ({ type: "highlight", target: a.target } as SceneAction) : `target must be one of ${targets.join(", ")}`;
     case "camera":
-      return oneOf(VIEWS, a.view) ? { type: "camera", view: a.view } : `view must be one of ${VIEWS.join(", ")}`;
+      return oneOf(VIEWS, a.view) ? { type: "camera", view: a.view as (typeof VIEWS)[number] } : `view must be one of ${VIEWS.join(", ")}`;
     case "show_layer":
-      return oneOf(LAYERS, a.layer) && typeof a.on === "boolean" ? { type: "showLayer", layer: a.layer, on: a.on } : `layer must be one of ${LAYERS.join(", ")} and on a boolean`;
-    case "set_radius": {
-      const [lo, hi] = lesson.region.radiusRange;
-      return isNum(a.value) && a.value >= lo && a.value <= hi ? { type: "setRadius", value: a.value } : `value must be between ${lo} and ${hi}`;
-    }
+      return oneOf(spec.layers, a.layer) && typeof a.on === "boolean"
+        ? ({ type: "showLayer", layer: a.layer, on: a.on } as SceneAction)
+        : `layer must be one of ${spec.layers.join(", ")} and on a boolean`;
     case "annotate": {
-      const E = lesson.extent;
+      const box = spec.box(lesson);
       if (![a.x, a.y, a.z].every(isNum) || typeof a.text !== "string" || !a.text.trim()) return "needs numbers x, y, z and a text";
       const [x, y, z] = [a.x, a.y, a.z] as number[];
-      if (Math.abs(x!) > E || Math.abs(y!) > E || z! < 0 || z! > 10) return `x and y must be within ±${E}, z between 0 and 10`;
+      const inside = (v: number, [lo, hi]: [number, number]) => v >= lo && v <= hi;
+      if (!inside(x!, box.x) || !inside(y!, box.y) || !inside(z!, box.z)) {
+        return `x must be within ${box.x.join(" to ")}, y within ${box.y.join(" to ")}, z within ${box.z.join(" to ")}`;
+      }
       return { type: "annotate", at: [x!, y!, z!], text: a.text.trim().slice(0, 40) };
     }
     default:
-      return `there is no tool called ${name}`;
+      return (spec.toAction(lesson, name, a) as SceneAction | string | undefined) ?? `there is no tool called ${name}`;
   }
 }
 
@@ -253,15 +259,16 @@ How to teach:
 - One to three short sentences. Warm, calm, plain words. Your replies are also read aloud.
 - Write maths as inline TeX between single dollar signs, like $3x^2$. No markdown: no asterisks, lists, headings or bold.
 - Prefer doing to telling. When the learner could see something for themselves, set one small hands-on task with ask_in_scene and say what to notice. The lesson tells you when they have done it, in a line starting "(In the scene)".
-- Use the scene when it helps: highlight, annotate, change the view, the radius or a layer with the tools, and say in words what to look at.
+- Use the scene when it helps: highlight, annotate, change the view or a layer, or move things with the tools, and say in words what to look at.
+- Tie the maths to the real situation in the problem when it helps the learner picture it.
 - You never decide whether an answer is right; the lesson checks answers typed in the chat. If the learner seems to have the answer, invite them to type it.
 - Stay on this lesson; steer back gently from anything else.
 - Sometimes you speak up without being asked, when the lesson sees the learner go quiet or fidget. Then say one short sentence offering one small next move: a question, something to look at, or a task. Don't repeat yourself, and don't remark on their silence.
 
 Lesson: ${lesson.title}
 Problem: ${lesson.problem}
-The field is $\\mathbf F = ${lesson.field.tex}$, with curl $\\partial Q/\\partial x - \\partial P/\\partial y$.
-In the scene x and y lie on the plane and z is height; the curl solid's height is curl × ${lesson.heightScale}.
+Topic: ${lesson.topic} (section ${lesson.section} of a standard calculus course)
+${specFor(lesson).context(lesson)}
 
 The steps:
 ${lesson.steps.map((s, i) => `${i + 1}. ${s.title}: ${s.goal}`).join("\n")}
@@ -274,7 +281,7 @@ Common mistakes and what to say:
 ${list(mistakes(lesson, req.step))}
 Hints the lesson offers, gentle to strong:
 ${list(step.hints)}
-The insight to land once they get it: ${step.insight}
+The insight to land once they get it: ${step.insight}${step.explain ? `\nThe textbook explanation the learner can open (use its ideas and words): ${step.explain}` : ""}
 Steps solved so far: ${req.solved.length ? req.solved.join(", ") : "none"}
 ${req.wrongAnswer ? "\nThe learner's last message was an answer to this step, and the lesson marked it wrong. Help them find the slip without giving the answer.\n" : ""}${stuck(req.tries ?? 0)}
 The scene right now:

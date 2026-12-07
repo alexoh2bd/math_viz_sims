@@ -3,7 +3,7 @@ import { SentenceSplitter } from "../shared/sentences.ts";
 import { cubicSwirl } from "../shared/lessons/cubic-swirl.ts";
 import { createChatGptModel } from "./chatgpt-model.ts";
 import { createOpenRouterModel } from "./openrouter.ts";
-import { createTutor, systemPrompt, toAction, toTask, type TutorEvent, type TutorRequest } from "./tutor.ts";
+import { createTutor, systemPrompt, toAction, toolsFor, toTask, type TutorEvent, type TutorRequest } from "./tutor.ts";
 
 /** An OpenRouter stand-in: each call returns the next scripted stream of deltas, and records what it was sent. */
 function fakeOpenRouter(rounds: object[][]) {
@@ -205,5 +205,29 @@ describe("sentences for the voice", () => {
   test("does not split inside maths or decimals", () => {
     expect(split(["The volume is $4.712$. ", "Close to 4.7 units. Yes."])).toEqual(["The volume is $4.712$.", "Close to 4.7 units.", "Yes."]);
     expect(split(["Is it $a. b$? Maybe."])).toEqual(["Is it $a. b$?", "Maybe."]);
+  });
+});
+
+describe("tools for other kinds of scene", () => {
+  test("the island's tutor can move the hiker, turn it and set tasks there", async () => {
+    const { islandHike } = await import("../shared/lessons/island-hike.ts");
+    expect(toAction(islandHike, "move_hiker", '{"x":0.5,"y":-1}')).toEqual({ type: "setPoint", x: 0.5, y: -1 });
+    expect(toAction(islandHike, "move_hiker", '{"x":9,"y":0}')).toMatch(/within/);
+    expect(toAction(islandHike, "set_heading", '{"degrees":-90}')).toEqual({ type: "setHeading", degrees: 270 });
+    expect(toAction(islandHike, "highlight", '{"target":"gradient"}')).toEqual({ type: "highlight", target: "gradient" });
+    expect(toAction(islandHike, "set_radius", '{"value":1}')).toMatch(/no tool/);
+    expect(toTask(islandHike, '{"prompt":"Walk to the summit","kind":"move","x":0,"y":0,"max":0.2}')).toEqual({ prompt: "Walk to the summit", kind: "move", min: 0, max: 0.2, x: 0, y: 0 });
+    expect(toTask(islandHike, '{"prompt":"Face west","kind":"heading","min":170,"max":190}')).toEqual({ prompt: "Face west", kind: "heading", min: 170, max: 190 });
+    expect(toTask(islandHike, '{"prompt":"x","kind":"wheel"}')).toMatch(/kind must be one of move, heading, rain/);
+    expect(toolsFor(islandHike).map((t) => t.function.name)).toEqual(["highlight", "annotate", "camera", "show_layer", "move_hiker", "set_heading", "drop_rain", "ask_in_scene"]);
+  });
+
+  test("the bowl's tutor can move the skewer, sweep and change the water level", async () => {
+    const { waterBowl } = await import("../shared/lessons/bowl.ts");
+    expect(toAction(waterBowl, "set_skewer", '{"v":1.5}')).toEqual({ type: "setSkewer", u: undefined, v: 1.5 });
+    expect(toAction(waterBowl, "set_sweep", '{"value":2}')).toMatch(/between 0 and 1/);
+    expect(toAction(waterBowl, "set_param", '{"value":2}')).toEqual({ type: "setParam", value: 2 });
+    expect(toTask(waterBowl, '{"prompt":"Push the straw out to the edge","kind":"skewer","min":1.9}')).toEqual({ prompt: "Push the straw out to the edge", kind: "skewer", min: 1.9, max: 2.6 });
+    expect(systemPrompt(waterBowl, turn({ lessonId: "water-bowl", solved: [], step: 0 }))).toContain("cylindrical coordinates, integrated in the order dz dr dθ");
   });
 });

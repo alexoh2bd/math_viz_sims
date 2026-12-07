@@ -26,6 +26,8 @@ export type StudentStep = {
   attempts: number;
   wrong: number;
   hints: number;
+  /** Opened the step's textbook-style explanation. */
+  explained: boolean;
   /** Active time on the step until solved; see IDLE_CAP_MS. */
   seconds: number;
 };
@@ -60,6 +62,8 @@ export type StepSummary = {
   medianSeconds: number | null;
   hints: number;
   studentsUsingHints: number;
+  /** Students who opened the step's explanation. */
+  studentsExplained: number;
   wrong: number;
   wrongAnswers: WrongAnswerGroup[];
 };
@@ -103,7 +107,7 @@ type Tally = StudentStep & { wrongInputs: { feedback: string | null; text: strin
 
 function tallyStudent(lesson: Lesson, events: LoggedEvent[]): { tallies: Map<string, Tally>; lastActive: string | null } {
   const tallies = new Map<string, Tally>(
-    lesson.steps.map((s) => [s.id, { status: "not_started", attempts: 0, wrong: 0, hints: 0, seconds: 0, wrongInputs: [] }]),
+    lesson.steps.map((s) => [s.id, { status: "not_started", attempts: 0, wrong: 0, hints: 0, explained: false, seconds: 0, wrongInputs: [] }]),
   );
   const open = (stepId: string | null) => {
     const t = stepId ? tallies.get(stepId) : undefined;
@@ -141,6 +145,8 @@ function tallyStudent(lesson: Lesson, events: LoggedEvent[]): { tallies: Map<str
       }
     } else if (e.kind === "hint") {
       t.hints++;
+    } else if (e.kind === "explain") {
+      t.explained = true;
     } else if (e.kind === "step_solved") {
       t.status = "solved";
     }
@@ -210,6 +216,7 @@ export function buildReport(lesson: Lesson, students: ReportStudent[], events: L
       medianSeconds: median(solved.map((c) => Math.round(c.t.seconds))),
       hints: cells.reduce((n, c) => n + c.t.hints, 0),
       studentsUsingHints: cells.filter((c) => c.t.hints > 0).length,
+      studentsExplained: cells.filter((c) => c.t.explained).length,
       wrong: cells.reduce((n, c) => n + c.t.wrong, 0),
       wrongAnswers: groupWrongAnswers(cells.flatMap((c) => c.t.wrongInputs.map((w) => ({ studentId: c.studentId, ...w })))),
     };
@@ -226,7 +233,7 @@ export function buildReport(lesson: Lesson, students: ReportStudent[], events: L
 
 export type ReplayItem =
   | { kind: "step"; at: string; index: number; title: string }
-  | { kind: "tutor"; at: string; tone?: "hint" | "wrong" | "right"; text: string[] }
+  | { kind: "tutor"; at: string; tone?: "hint" | "wrong" | "right" | "explain"; text: string[] }
   | { kind: "learner"; at: string; text: string; mono: boolean };
 
 export type ReplaySession = { id: string; startedAt: string; items: ReplayItem[] };
@@ -282,6 +289,9 @@ export function buildReplay(lesson: Lesson, events: LoggedEvent[]): ReplaySessio
         if (hint) add({ kind: "tutor", at: e.at, tone: "hint", text: [hint] });
         break;
       }
+      case "explain":
+        if (step.explain) add({ kind: "tutor", at: e.at, tone: "explain", text: step.explain.split(/\n\n+/) });
+        break;
       case "step_solved":
         add({ kind: "tutor", at: e.at, tone: "right", text: [step.insight] });
         break;
