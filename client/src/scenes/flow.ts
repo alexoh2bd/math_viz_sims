@@ -29,7 +29,7 @@ import {
   unit,
   type Vec3,
 } from "../../../shared/scenes/flow.ts";
-import { BaseScene, C, type LessonScene, type ToolUI, V } from "./base.ts";
+import { arrowHead, BaseScene, C, type LessonScene, matte, PEN, type ToolUI, V } from "./base.ts";
 
 const VIEWS: Record<View, { az: number; el: number; k: number }> = {
   default: { az: -0.6, el: 0.42, k: 4.2 },
@@ -49,7 +49,7 @@ const showParam = (tex: string, x: number) => (isAngleTex(tex) ? `${((x * 180) /
 const PUFF_FLOW = 1;
 const PUFF_SHOW = 2.5;
 
-const COL = { field: 0x6c8ebf, surface: 0x9cc3e6, plus: 0xfa7046, minus: 0x3b74c4, zero: 0x9a948b, curve: 0x2b8a3e, ru: 0xd9480f, rv: 0x2b8a3e, n: 0x3b5bdb, puff: 0xf2b705 };
+const COL = { field: C.field, slow: 0xc8ccd2, plus: C.pos, minus: 0x4f80c0, zero: C.faint, curve: C.ink, ru: C.x, rv: C.y, n: C.z, puff: 0xf0c25e };
 
 /** A vector field in space, with surfaces, normals, a curve, a probe, a paddle wheel and a puff of air. */
 export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements LessonScene {
@@ -64,9 +64,9 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
   private puffPoints: Vec3[] = [];
   private puffMeshObj: THREE.Mesh | null = null;
   private wheel: THREE.Group | null = null;
-  private readonly puffShape = puffMesh([0, 0, 0], 0.25);
-  private readonly mat: Record<"arrow" | "surface" | "probe" | "puff", THREE.MeshLambertMaterial> &
-    Record<"curve" | "ru" | "rv" | "n" | "wheel" | "patch" | "normals", THREE.MeshBasicMaterial> & { grid: THREE.LineBasicMaterial };
+  private readonly puffShape = puffMesh([0, 0, 0], 0.25, 20, 32);
+  private readonly mat: Record<"arrow" | "surface" | "probe" | "puff" | "wheel" | "rod" | "curve" | "normals", THREE.MeshStandardMaterial> &
+    Record<"ru" | "rv" | "n" | "patch", THREE.MeshBasicMaterial>;
 
   constructor(host: HTMLElement, lesson: LessonOfKind<"flow">) {
     super(host, FLOW_LAYERS);
@@ -86,21 +86,20 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
     this.az = 0.4;
     this.state.axis = axisFrom(this.az, this.tilt);
 
-    const lambert = (color: number, opacity = 1) => new THREE.MeshLambertMaterial({ color, transparent: opacity < 1, opacity, side: THREE.DoubleSide, depthWrite: opacity >= 1 });
     this.mat = {
-      // The field is the backdrop: light and see-through, so what's in it stands out.
-      arrow: new THREE.MeshLambertMaterial({ color: 0xffffff, transparent: true, opacity: 0.5, depthWrite: false }),
-      surface: lambert(COL.surface, 0.55),
-      probe: lambert(C.pos),
-      puff: lambert(COL.puff, 0.7),
-      curve: new THREE.MeshBasicMaterial({ color: COL.curve }),
+      // The field is the backdrop: thin, grey and see-through, so what's in it stands out.
+      arrow: matte({ color: 0xffffff, transparent: true, opacity: 0.6, depthWrite: false }),
+      surface: matte({ transparent: true, opacity: 0.74, side: THREE.DoubleSide, depthWrite: false }),
+      probe: matte({ color: C.pos, roughness: 0.5 }),
+      puff: matte({ color: COL.puff, transparent: true, opacity: 0.82, roughness: 0.55 }),
+      curve: matte({ color: COL.curve }),
       ru: new THREE.MeshBasicMaterial({ color: COL.ru, depthTest: false }),
       rv: new THREE.MeshBasicMaterial({ color: COL.rv, depthTest: false }),
       n: new THREE.MeshBasicMaterial({ color: COL.n, depthTest: false }),
-      wheel: new THREE.MeshBasicMaterial({ color: C.pos, side: THREE.DoubleSide }),
-      patch: new THREE.MeshBasicMaterial({ color: C.glow, transparent: true, opacity: 0.6, side: THREE.DoubleSide, depthTest: false }),
-      normals: new THREE.MeshBasicMaterial({ color: 0xffffff }),
-      grid: new THREE.LineBasicMaterial({ color: 0x5b7fa6, transparent: true, opacity: 0.7 }),
+      wheel: matte({ color: C.pos, roughness: 0.55 }),
+      rod: matte({ color: C.ink, roughness: 0.6 }),
+      patch: new THREE.MeshBasicMaterial({ color: C.muted, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthTest: false }),
+      normals: matte({ color: 0xffffff, roughness: 0.6 }),
     };
 
     this.controls.minDistance = 2;
@@ -294,7 +293,7 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
           pts.push(T(this.patchPoint(P, i / n, k / lines)), T(this.patchPoint(P, (i + 1) / n, k / lines)));
         }
       }
-      grid.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), this.mat.grid));
+      grid.add(this.segments(pts, { color: C.muted, width: PEN.hair, opacity: 0.4 }));
     }
   }
 
@@ -315,7 +314,7 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
         arrows.push({ from: T(at), dir: T(nn).multiplyScalar(0.35), color });
       }
     }
-    if (arrows.length) g.add(...instancedArrows(arrows, this.mat.normals, 0.012));
+    if (arrows.length) g.add(...BaseScene.arrows(arrows, this.mat.normals, 0.01));
   }
 
   /** The field's arrows on a grid through the box, coloured and sized by speed. */
@@ -324,7 +323,8 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
     BaseScene.clear(g);
     if (!this.s.F) return;
     const E = this.s.extent, [z0, z1] = this.s.zRange;
-    const n = 5, nz = 3;
+    // Sparse: enough to see the flow, not so many it hides what's in it.
+    const n = 4, nz = 3;
     const samples: { at: Vec3; f: Vec3 }[] = [];
     let max = 1e-9;
     for (let i = 0; i <= n; i++) for (let j = 0; j <= n; j++) for (let k = 0; k <= nz; k++) {
@@ -333,11 +333,11 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
       max = Math.max(max, norm(f));
       samples.push({ at, f });
     }
-    const slow = new THREE.Color(0xb9c9de), fast = new THREE.Color(COL.field);
+    const slow = new THREE.Color(COL.slow), fast = new THREE.Color(COL.field);
     const arrows = samples
       .filter((x) => norm(x.f) > 1e-6)
       .map(({ at, f }) => ({ from: T(at), dir: T(f).multiplyScalar(this.s.arrowScale), color: slow.clone().lerp(fast, norm(f) / max) }));
-    if (arrows.length) g.add(...instancedArrows(arrows, this.mat.arrow, 0.01));
+    if (arrows.length) g.add(...BaseScene.arrows(arrows, this.mat.arrow, 0.008));
   }
 
   private buildCurve() {
@@ -346,11 +346,12 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
     const c = this.s.curve;
     if (!c) return;
     const pts = Array.from({ length: 121 }, (_, i) => T(c.c((2 * Math.PI * i) / 120, this.state.p)));
-    g.add(BaseScene.tube(pts, 0.025, this.mat.curve, true));
-    // Arrows showing the direction it goes round.
+    g.add(BaseScene.tube(pts, 0.014, this.mat.curve, true));
+    // Arrowheads showing the direction it goes round.
+    const [head, radius] = arrowHead(1, 0.022);
     for (const t of [0.4, 2.5, 4.6]) {
       const a = T(c.c(t, this.state.p)), b = T(c.c(t + 0.05, this.state.p));
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.22, 14), this.mat.curve);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(radius, head, 18), this.mat.curve);
       cone.position.copy(a);
       cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), b.sub(a).normalize());
       g.add(cone);
@@ -361,27 +362,30 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
     const g = this.groups.probe;
     BaseScene.clear(g);
     const at = this.state.probe;
-    const dot0 = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), this.mat.probe);
+    const dot0 = new THREE.Mesh(new THREE.SphereGeometry(0.055, 24, 16), this.mat.probe);
     dot0.position.copy(T(at));
-    g.add(dot0, BaseScene.arrow(T(at), T(field(this.s, at)).multiplyScalar(this.s.arrowScale), this.mat.probe, 0.02));
-    // A dashed drop to the floor, so the probe's height reads.
-    const drop = new THREE.Line(new THREE.BufferGeometry().setFromPoints([T(at), T([at[0], at[1], 0])]), new THREE.LineDashedMaterial({ color: C.muted, dashSize: 0.08, gapSize: 0.06 }));
-    drop.computeLineDistances();
-    g.add(drop);
+    g.add(dot0, BaseScene.arrow(T(at), T(field(this.s, at)).multiplyScalar(this.s.arrowScale), this.mat.probe, 0.016));
+    // A dashed drop to the floor and a shadow there, so the probe's height reads.
+    g.add(this.segments([T(at), T([at[0], at[1], 0])], { color: C.muted, width: PEN.fine, dashed: true, opacity: 0.7 }));
+    this.contactShadow(at[0], at[1], 0.12, 0.12, 0, 0.3, g);
 
     const w = this.groups.wheel;
     BaseScene.clear(w);
     const wheel = new THREE.Group();
-    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 1.1, 8), new THREE.MeshBasicMaterial({ color: C.ink }));
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.1, 12), new THREE.MeshBasicMaterial({ color: C.ink }));
-    tip.position.y = 0.58;
+    const [head, radius] = arrowHead(1, 0.012);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 1.1 - head, 12), this.mat.rod);
+    rod.position.y = -head / 2;
+    const tip = new THREE.Mesh(new THREE.ConeGeometry(radius, head, 18), this.mat.rod);
+    tip.position.y = 0.55 - head / 2;
     wheel.add(rod, tip);
     const hub = new THREE.Group();
-    // Four vanes, each in a plane through the axis.
+    hub.add(new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.08, 20), this.mat.rod));
+    // Four solid vanes with rounded edges, each in a plane through the axis.
+    const vane = new THREE.BoxGeometry(0.3, 0.22, 0.014);
     for (let k = 0; k < 4; k++) {
-      const blade = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.26), this.mat.wheel);
-      blade.position.set(0.19 * Math.cos((k * Math.PI) / 2), 0, 0.19 * Math.sin((k * Math.PI) / 2));
-      blade.rotation.y = -(k * Math.PI) / 2;
+      const blade = new THREE.Mesh(vane, this.mat.wheel);
+      blade.position.set(0.18 * Math.cos((k * Math.PI) / 2), 0, -0.18 * Math.sin((k * Math.PI) / 2));
+      blade.rotation.y = (k * Math.PI) / 2;
       hub.add(blade);
     }
     wheel.add(hub);
@@ -430,10 +434,11 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
       new THREE.BufferGeometry().setFromPoints([o, o.clone().add(a), o.clone().add(b), o.clone().add(a), o.clone().add(a).add(b), o.clone().add(b)]),
       new THREE.MeshBasicMaterial({ color: C.pos, transparent: true, opacity: 0.35, side: THREE.DoubleSide, depthTest: false }),
     );
+    g.add(this.polyline([o, o.clone().add(a), o.clone().add(a).add(b), o.clone().add(b)], { color: C.posInk, width: PEN.fine, closed: true, onTop: true }));
     const nn = T(cross(ru, rv)).multiplyScalar(du * dv);
     const nLen = nn.length();
     const nDir = nLen > 1e-9 ? nn.clone().multiplyScalar(Math.min(1.2, Math.max(0.5, nLen * 4)) / nLen) : nn;
-    g.add(patch, quad, BaseScene.arrow(o, a, this.mat.ru, 0.014), BaseScene.arrow(o, b, this.mat.rv, 0.014), BaseScene.arrow(o, nDir, this.mat.n, 0.016));
+    g.add(patch, quad, BaseScene.arrow(o, a, this.mat.ru, 0.012), BaseScene.arrow(o, b, this.mat.rv, 0.012), BaseScene.arrow(o, nDir, this.mat.n, 0.014));
     this.label(o.clone().add(a).add(new THREE.Vector3(0, 0.08, 0)), `$\\mathbf r_{${P.uTex}}\\,\\Delta ${P.uTex}$`, g, "scene-tag east");
     this.label(o.clone().add(b).add(new THREE.Vector3(0, 0.08, 0)), `$\\mathbf r_{${P.vTex}}\\,\\Delta ${P.vTex}$`, g, "scene-tag north");
     this.label(o.clone().add(nDir).add(new THREE.Vector3(0, 0.1, 0)), `$\\mathbf r_{${P.uTex}}\\times\\mathbf r_{${P.vTex}}$`, g, "scene-tag grad");
@@ -441,22 +446,8 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
   }
 
   private buildGround() {
-    const g = this.groups.ground;
     const E = Math.ceil(this.s.extent);
-    const grid: THREE.Vector3[] = [];
-    for (let x = -E; x <= E + 1e-9; x += 0.5) {
-      if (Math.abs(x) < 1e-9) continue;
-      grid.push(V(x, -E), V(x, E), V(-E, x), V(E, x));
-    }
-    const top = Math.max(this.s.zRange[1], 1);
-    const axes = [V(-E - 0.3, 0), V(E + 0.3, 0), V(0, -E - 0.3), V(0, E + 0.3), V(0, 0, Math.min(this.s.zRange[0], 0) - 0.2), V(0, 0, top + 0.4)];
-    g.add(
-      new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(grid), new THREE.LineBasicMaterial({ color: C.grid })),
-      new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(axes), new THREE.LineBasicMaterial({ color: C.axis })),
-    );
-    this.label(V(E + 0.55, 0), "x", g);
-    this.label(V(0, E + 0.55), "y", g);
-    this.label(V(0, 0, top + 0.65), "z", g);
+    this.drawFloor({ extent: E, axes: { z: [Math.min(this.s.zRange[0], 0) - 0.2, Math.max(this.s.zRange[1], 1) + 0.1] } });
   }
 
   // ---------- per frame ----------
@@ -493,39 +484,15 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
 
     const hi = new THREE.Color(C.glow);
     this.mat.surface.emissive.copy(hi).multiplyScalar(0.4 * (glow.get("surface") ?? 0));
-    for (const m of this.groups.surface.children) ((m as THREE.Mesh).material as THREE.MeshLambertMaterial).emissive?.copy(hi).multiplyScalar(0.4 * (glow.get("surface") ?? 0));
+    for (const m of this.groups.surface.children) ((m as THREE.Mesh).material as THREE.MeshStandardMaterial).emissive?.copy(hi).multiplyScalar(0.4 * (glow.get("surface") ?? 0));
     this.mat.curve.color.set(COL.curve).lerp(hi, glow.get("curve") ?? 0);
     this.mat.probe.color.set(C.pos).lerp(hi, glow.get("probe") ?? 0);
     this.mat.wheel.color.set(C.pos).lerp(hi, glow.get("wheel") ?? 0);
     this.mat.puff.color.set(COL.puff).lerp(new THREE.Color(C.pos), glow.get("puff") ?? 0);
     this.mat.n.color.set(COL.n).lerp(hi, glow.get("element") ?? 0);
-    this.mat.grid.opacity = 0.7 + 0.3 * (glow.get("grid") ?? 0);
+    this.glowGroup(this.groups.grid, glow.get("grid") ?? 0);
     this.mat.arrow.emissive.copy(hi).multiplyScalar(0.5 * (glow.get("field") ?? 0));
     this.mat.normals.color.set(0xffffff).lerp(hi, glow.get("normals") ?? 0);
     return moving;
   }
-}
-
-/** Many arrows in two draw calls: shafts and heads as instanced meshes, coloured per arrow. */
-function instancedArrows(arrows: { from: THREE.Vector3; dir: THREE.Vector3; color: THREE.Color }[], mat: THREE.Material, width: number): THREE.Object3D[] {
-  if (!arrows.length) return [];
-  const shafts = new THREE.InstancedMesh(new THREE.CylinderGeometry(width, width, 1, 6).translate(0, 0.5, 0), mat, arrows.length);
-  const heads = new THREE.InstancedMesh(new THREE.ConeGeometry(width * 3.2, 1, 10).translate(0, 0.5, 0), mat, arrows.length);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), s = new THREE.Vector3();
-  arrows.forEach(({ from, dir, color }, i) => {
-    const len = dir.length();
-    if (len < 1e-6) {
-      m.makeScale(0, 0, 0);
-      shafts.setMatrixAt(i, m);
-      heads.setMatrixAt(i, m);
-      return;
-    }
-    const head = Math.min(0.16, len * 0.4);
-    q.setFromUnitVectors(up, dir.clone().normalize());
-    shafts.setMatrixAt(i, m.compose(from, q, s.set(1, len - head, 1)));
-    heads.setMatrixAt(i, m.compose(from.clone().addScaledVector(dir, (len - head) / len), q, s.set(1, head, 1)));
-    shafts.setColorAt(i, color);
-    heads.setColorAt(i, color);
-  });
-  return [shafts, heads];
 }

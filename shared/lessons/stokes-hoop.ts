@@ -18,7 +18,7 @@ export const hoopScene: FlowScene = {
       uTex: "r",
       vTex: "\\theta",
       orient: -1,
-      color: 0xb8e0c9,
+      color: 0xcfdcc6,
     },
   ],
   curve: { name: "the hoop, counterclockwise seen from above", c: (t) => [Math.cos(t), Math.sin(t), 0] },

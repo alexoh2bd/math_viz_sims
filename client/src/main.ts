@@ -763,7 +763,13 @@ async function start() {
   user = signedIn;
   // Pick up at the first step not yet solved. With every step done, the lesson starts over, for review.
   const done = lesson.steps.filter((s) => progress.solved?.includes(s.id));
-  const resumeAt = lesson.steps.findIndex((s) => !done.includes(s));
+  let resumeAt = lesson.steps.findIndex((s) => !done.includes(s));
+  // In development, ?step=N opens a lesson at step N, for checking each step's picture.
+  const jump = import.meta.env.DEV ? Number(new URLSearchParams(location.search).get("step")) : 0;
+  if (jump > 0 && jump < lesson.steps.length) {
+    for (const s of lesson.steps.slice(0, jump)) done.push(s);
+    resumeAt = jump;
+  }
   if (done.length && resumeAt > 0) {
     for (const s of done) solved.add(s.id);
     tutorSays(["Welcome back. Here's where we are.", lesson.problem], { spoken: "Welcome back. Let's pick up where you left off." });

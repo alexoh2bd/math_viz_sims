@@ -22,7 +22,7 @@ const bowl: SolidScene = {
   param: { name: "the water level h", tex: "h", value: 4, range: [0.5, 4.5] },
   ranges: { theta: [0, TAU], r: [0, 2.6], z: [-0.4, 5.6] },
   skewer: { theta: 0.5, r: 1.2 },
-  palette: { enter: 0x7fb4d9, exit: 0x4f9fd8, side: 0x7fb4d9, cut: 0xa9d2ee },
+  palette: { enter: 0xa8cbe6, exit: 0x8fbade, side: 0xa8cbe6, cut: 0xcfe2f1 },
   props: [
     {
       // The bowl itself, z = x² + y², up to its rim at height 5.

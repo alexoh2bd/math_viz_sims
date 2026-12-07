@@ -14,7 +14,7 @@ const cone: SolidScene = {
   param: { name: "the cone's half-angle α", tex: "\\alpha", value: Math.PI / 4, range: [0.2, Math.PI / 2], angle: true },
   ranges: { theta: [0, TAU], phi: [0, Math.PI / 2], rho: [0, 2.8] },
   skewer: { theta: 0.5, phi: 0.45 },
-  palette: { enter: 0xf4a6b8, exit: 0xf4a6b8, side: 0xd9a066, cut: 0xf9c9d4 },
+  palette: { enter: 0xf0bcc6, exit: 0xf0bcc6, side: 0xdcb688, cut: 0xf7d7dd },
   extent: 2.5,
 };
 

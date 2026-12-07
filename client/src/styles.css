@@ -21,6 +21,7 @@
   --shadow: 0 0 0 1px rgba(33, 32, 28, 0.06), 0 1px 2px rgba(33, 32, 28, 0.04), 0 6px 20px -4px rgba(33, 32, 28, 0.08);
   --ease: cubic-bezier(0.23, 1, 0.32, 1);
   --mono: "Geist Mono", ui-monospace, monospace;
+  --sans: Geist, system-ui, sans-serif;
 }
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
@@ -159,8 +160,10 @@ button { -webkit-tap-highlight-color: transparent; }
 .canvas canvas:active { cursor: grabbing; }
 .canvas[data-probe] canvas { cursor: crosshair; }
 .labels { position: absolute; inset: 0; pointer-events: none; }
-.axis-label { font: italic 17px "Times New Roman", serif; color: var(--faint); }
-.note { margin: 0 0 8px 10px; padding: 3px 8px; background: var(--surface); border-radius: 6px; box-shadow: var(--shadow); font: 400 12px var(--mono); color: var(--ink); white-space: nowrap; }
+/* Labels in the scene: the page's type, quiet, with a white halo instead of a box, so they sit in the picture. */
+.axis-label { font: 400 13px var(--sans); color: var(--muted); letter-spacing: 0.01em; white-space: nowrap; text-shadow: 0 0 2px #fff, 0 0 3px #fff, 0 0 6px rgba(255, 255, 255, 0.9); }
+.axis-label .katex { font-size: 1.12em; color: var(--ink); }
+.note { margin: 0 0 8px 10px; padding: 3px 8px; background: var(--surface); border-radius: 6px; box-shadow: var(--shadow); font: 450 12px var(--sans); color: var(--ink); white-space: nowrap; }
 
 .float { background: var(--surface); border-radius: 12px; box-shadow: var(--shadow); }
 
@@ -251,12 +254,12 @@ button { -webkit-tap-highlight-color: transparent; }
 .chip .katex { font-size: 1.02em; }
 
 /* Labels drawn in the scene. */
-.axis-label .katex, .scene-tag .katex { font-size: 1em; }
-.contour-label { padding: 0 3px; border-radius: 3px; background: rgba(255, 255, 255, 0.7); font: 500 10px var(--mono); color: #5b4b3a; }
-.scene-tag { padding: 1px 6px; border-radius: 5px; background: rgba(255, 255, 255, 0.85); font: 500 13px var(--mono); color: var(--ink); }
-.scene-tag.east { color: #d9480f; }
-.scene-tag.north { color: #2b8a3e; }
-.scene-tag.grad { color: #3b5bdb; }
+.scene-tag .katex { font-size: 1.08em; }
+.contour-label { font: 500 10.5px var(--sans); color: var(--muted); font-variant-numeric: tabular-nums; text-shadow: 0 0 2px #fff, 0 0 3px #fff, 0 0 6px rgba(255, 255, 255, 0.9); }
+.scene-tag { font: 500 14px var(--sans); color: var(--ink); white-space: nowrap; text-shadow: 0 0 2px #fff, 0 0 3px #fff, 0 0 6px rgba(255, 255, 255, 0.9); }
+.scene-tag.east { color: #d4623a; }
+.scene-tag.north { color: #3f8f63; }
+.scene-tag.grad { color: #3d6fb0; }
 .scene-tag.box { font-size: 12px; color: var(--coral-ink); }
 .note.small { font-size: 11px; }
 .note .katex { font-size: 1.05em; }

@@ -23,7 +23,7 @@ export const ballScene: FlowScene = {
       vTex: "\\theta",
       // r_φ × r_θ points out; it starts pointing in.
       orient: -1,
-      color: 0xf2c4a8,
+      color: 0xf2d6c6,
     },
   ],
   param: { name: "how far the ball is moved sideways, a", tex: "a", value: 0, range: [-1, 1] },

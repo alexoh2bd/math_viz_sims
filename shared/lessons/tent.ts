@@ -15,7 +15,7 @@ export const tentScene: FlowScene = {
       uTex: "r",
       vTex: "\\theta",
       orient: 1,
-      color: 0xe8d9b8,
+      color: 0xeadfca,
     },
   ],
   probe: [0, 0, 0],

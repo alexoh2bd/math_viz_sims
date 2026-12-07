@@ -3,26 +3,23 @@ import * as THREE from "three";
 import { circulationAlongCircle, curl, curlVolumeOverDisk } from "../../../shared/fieldmath.ts";
 import type { LessonOfKind, SceneAction, SceneChange, View } from "../../../shared/lesson.ts";
 import { FIELD_LAYERS, type FieldLayer, type FieldScene, type FieldState, type FieldTarget } from "../../../shared/scenes/field.ts";
-import { BaseScene, type LessonScene, type ToolUI, V } from "./base.ts";
+import { arrowHead, BaseScene, C as BASE, type LessonScene, matte, TINT, type ToolUI, V } from "./base.ts";
 
-// Warm neutrals with one coral accent, matching the page.
 const C = {
-  grid: 0xe6e2dc,
-  axis: 0xb4ada4,
-  arrowIn: 0x2a2723,
-  arrowOut: 0xc9c3ba,
-  region: 0xebe6df,
-  ink: 0x1c1c1c,
-  pos: 0xfa7046,
-  neu: 0xfdeee6,
-  walk: 0xf2b705,
-  ringA: 0xfa7046,
-  ringB: 0xffb39c,
+  arrowIn: 0x4a4843,
+  arrowOut: 0xc4c0b9,
+  region: TINT.stone,
+  ink: BASE.ink,
+  pos: BASE.pos,
+  neu: BASE.neu,
+  walk: BASE.glow,
+  ringA: BASE.pos,
+  ringB: 0xf6bba5,
 };
 
 const VIEWS: Record<View, { az: number; el: number; dist: number }> = {
-  default: { az: -0.6, el: 0.62, dist: 10.5 },
-  top: { az: 0, el: 1.5, dist: 10.5 },
+  default: { az: -0.6, el: 0.62, dist: 9.2 },
+  top: { az: 0, el: 1.5, dist: 9.5 },
   side: { az: -0.35, el: 0.28, dist: 9.5 },
 };
 
@@ -52,14 +49,14 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
   private readonly mat = {
     arrowIn: new THREE.MeshBasicMaterial({ color: C.arrowIn, side: THREE.DoubleSide }),
     arrowOut: new THREE.MeshBasicMaterial({ color: C.arrowOut, side: THREE.DoubleSide }),
-    region: new THREE.MeshBasicMaterial({ color: C.region, side: THREE.DoubleSide, transparent: true, opacity: 0.8, depthWrite: false }),
-    edge: new THREE.MeshBasicMaterial({ color: C.ink }),
-    solid: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.92 }),
-    wall: new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.14, depthWrite: false }),
-    ringA: new THREE.MeshLambertMaterial({ color: C.ringA, side: THREE.DoubleSide }),
-    ringB: new THREE.MeshLambertMaterial({ color: C.ringB, side: THREE.DoubleSide }),
-    wheel: new THREE.MeshLambertMaterial({ color: C.ink }),
-    wheelHi: new THREE.MeshLambertMaterial({ color: C.walk }),
+    region: new THREE.MeshBasicMaterial({ color: C.region, side: THREE.DoubleSide, transparent: true, opacity: 0.75, depthWrite: false }),
+    edge: matte({ color: C.ink }),
+    solid: matte({ vertexColors: true, side: THREE.DoubleSide }),
+    wall: matte({ vertexColors: true, side: THREE.DoubleSide, transparent: true, opacity: 0.16, depthWrite: false }),
+    ringA: matte({ color: C.ringA, side: THREE.DoubleSide }),
+    ringB: matte({ color: C.ringB, side: THREE.DoubleSide }),
+    wheel: matte({ color: C.ink, roughness: 0.6 }),
+    wheelHi: matte({ color: C.walk, roughness: 0.5 }),
   };
 
   constructor(host: HTMLElement, lesson: LessonOfKind<"field">) {
@@ -72,7 +69,7 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
     this.controls.maxDistance = 20;
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
-    this.walker = new THREE.Mesh(new THREE.SphereGeometry(0.09, 20, 14), new THREE.MeshBasicMaterial({ color: C.walk }));
+    this.walker = new THREE.Mesh(new THREE.SphereGeometry(0.08, 28, 18), matte({ color: C.walk, roughness: 0.45 }));
     this.groups.walker.add(this.walker);
 
     this.buildGround();
@@ -202,19 +199,7 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
   }
 
   private buildGround() {
-    const E = this.lesson.extent;
-    const grid: THREE.Vector3[] = [];
-    for (let v = -E; v <= E + 1e-9; v += 0.5) {
-      if (Math.abs(v) < 1e-9) continue;
-      grid.push(V(v, -E), V(v, E), V(-E, v), V(E, v));
-    }
-    const axes = [V(-E - 0.3, 0), V(E + 0.3, 0), V(0, -E - 0.3), V(0, E + 0.3)];
-    this.groups.ground.add(
-      new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(grid), new THREE.LineBasicMaterial({ color: C.grid })),
-      new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(axes), new THREE.LineBasicMaterial({ color: C.axis })),
-    );
-    this.label(V(E + 0.55, 0), "x", this.groups.ground);
-    this.label(V(0, E + 0.55), "y", this.groups.ground);
+    this.drawFloor({ extent: this.lesson.extent });
   }
 
   private rebuildForRadius() {
@@ -238,7 +223,8 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
     const g = this.groups.arrows;
     BaseScene.clear(g);
     const E = this.lesson.extent - 0.2;
-    const n = 17;
+    // Sparse, and slim: the field is the backdrop.
+    const n = 13;
     const step = (2 * E) / (n - 1);
     let fmax = 1e-9;
     const pts: { x: number; y: number; F: [number, number] }[] = [];
@@ -255,10 +241,10 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
     for (const { x, y, F } of pts) {
       const m = Math.hypot(...F);
       // Cube-root scaling keeps the slow middle visible next to the fast rim.
-      const L = 0.36 * Math.cbrt(m / fmax);
+      const L = 0.42 * Math.cbrt(m / fmax);
       if (L < 0.035) continue;
       const ux = F[0] / m, uy = F[1] / m, nx = -uy, ny = ux;
-      const hl = Math.min(0.12, L * 0.5), sw = 0.02, hw = 0.07;
+      const hl = Math.min(0.11, L * 0.42), sw = 0.011, hw = 0.042;
       const x0 = x - (ux * L) / 2, y0 = y - (uy * L) / 2;
       const x1 = x + ux * (L / 2 - hl), y1 = y + uy * (L / 2 - hl);
       const x2 = x + (ux * L) / 2, y2 = y + (uy * L) / 2;
@@ -295,11 +281,12 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
       const t = (2 * Math.PI * i) / 200;
       return V(R * Math.cos(t), R * Math.sin(t), 0.02);
     });
-    g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 300, 0.028, 8, true), this.mat.edge));
+    g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 300, 0.016, 10, true), this.mat.edge));
     const up = new THREE.Vector3(0, 1, 0);
+    const [head, radius] = arrowHead(1, 0.024);
     for (let i = 0; i < 5; i++) {
       const t = (2 * Math.PI * i) / 5 + 0.3;
-      const cone = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.19, 14), this.mat.edge);
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(radius, head, 18), this.mat.edge);
       cone.position.copy(V(R * Math.cos(t), R * Math.sin(t), 0.02));
       cone.quaternion.setFromUnitVectors(up, V(-Math.sin(t), Math.cos(t)).normalize());
       g.add(cone);
@@ -374,7 +361,7 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
     const g = this.groups.wheels;
     BaseScene.clear(g);
     this.wheels = [];
-    const blade = new THREE.BoxGeometry(0.34, 0.03, 0.035);
+    const blade = new THREE.BoxGeometry(0.34, 0.07, 0.014);
     const hub = new THREE.CylinderGeometry(0.03, 0.03, 0.12, 10);
     for (const p of this.state.probes) {
       const w = new THREE.Group();
@@ -397,9 +384,11 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
   protected onLayers() {
     // With rings shown, fade the smooth bowl so the shells read as its slices.
     const ringsOn = this.visible.has("rings");
-    this.mat.solid.opacity = ringsOn ? 0.18 : 0.92;
-    this.mat.wall.opacity = ringsOn ? 0.06 : 0.14;
+    this.mat.solid.transparent = ringsOn;
+    this.mat.solid.opacity = ringsOn ? 0.18 : 1;
+    this.mat.wall.opacity = ringsOn ? 0.06 : 0.16;
     this.mat.solid.depthWrite = !ringsOn;
+    this.mat.solid.needsUpdate = true;
     this.placeWheels();
   }
 

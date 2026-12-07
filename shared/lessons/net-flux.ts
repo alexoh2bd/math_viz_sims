@@ -19,7 +19,7 @@ export const netScene: FlowScene = {
       vTex: "\\theta",
       // Starts with its normals pointing down: orienting it is the first step.
       orient: -1,
-      color: 0xc9b8e8,
+      color: 0xdcd5ea,
     },
   ],
   curve: { name: "the hoop", c: (t) => [Math.cos(t), Math.sin(t), 0] },

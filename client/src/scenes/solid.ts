@@ -19,7 +19,7 @@ import {
   varRange,
   type Vars,
 } from "../../../shared/scenes/solid.ts";
-import { BaseScene, C, type LessonScene, type ToolUI, V } from "./base.ts";
+import { BaseScene, C, type LessonScene, matte, PEN, type ToolUI, V } from "./base.ts";
 
 const VIEWS: Record<View, { az: number; el: number; k: number }> = {
   default: { az: -0.65, el: 0.42, k: 2.5 },
@@ -37,8 +37,7 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
   private swept = 0;
   private bbox = new THREE.Box3();
   private skewerTool = false;
-  private readonly mat: Record<"enter" | "exit" | "side" | "cut" | "sheet" | "box", THREE.MeshLambertMaterial> &
-    Record<"shadow" | "skewer" | "guide", THREE.MeshBasicMaterial> & { boxEdge: THREE.LineBasicMaterial };
+  private readonly mat: Record<"enter" | "exit" | "side" | "cut" | "sheet" | "box" | "skewer", THREE.MeshStandardMaterial> & { shadow: THREE.MeshBasicMaterial };
 
   constructor(host: HTMLElement, lesson: LessonOfKind<"solid">) {
     super(host, SOLID_LAYERS);
@@ -49,18 +48,16 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     const v = this.s.skewer[V2.v] ?? 0;
     this.state = { u, v, built: 1, p, hit: skewerHit(this.s, u, v, p) };
 
-    const face = (color: number) => new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, transparent: true, opacity: 0.9 });
+    const face = (color: number) => matte({ color, side: THREE.DoubleSide });
     this.mat = {
       enter: face(this.s.palette.enter),
       exit: face(this.s.palette.exit),
       side: face(this.s.palette.side),
       cut: face(this.s.palette.cut),
-      shadow: new THREE.MeshBasicMaterial({ color: C.muted, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false }),
-      skewer: new THREE.MeshBasicMaterial({ color: C.pos }),
-      guide: new THREE.MeshBasicMaterial({ color: C.muted, transparent: true, opacity: 0.6 }),
-      sheet: new THREE.MeshLambertMaterial({ color: C.glow, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false }),
-      box: new THREE.MeshLambertMaterial({ color: C.pos, side: THREE.DoubleSide, transparent: true, opacity: 0.75, depthTest: false }),
-      boxEdge: new THREE.LineBasicMaterial({ color: C.ink, depthTest: false }),
+      shadow: new THREE.MeshBasicMaterial({ color: C.muted, transparent: true, opacity: 0.16, side: THREE.DoubleSide, depthWrite: false }),
+      skewer: matte({ color: C.pos, roughness: 0.5 }),
+      sheet: matte({ color: C.pos, transparent: true, opacity: 0.26, side: THREE.DoubleSide, depthWrite: false }),
+      box: matte({ color: C.pos, side: THREE.DoubleSide, transparent: true, opacity: 0.7, depthTest: false }),
     };
 
     this.controls.minDistance = 2;
@@ -258,7 +255,7 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     const g = this.groups.props;
     BaseScene.clear(g);
     for (const prop of this.s.props ?? []) {
-      const m = new THREE.MeshLambertMaterial({ color: prop.color, transparent: true, opacity: prop.opacity, side: THREE.DoubleSide, depthWrite: false });
+      const m = matte({ color: prop.color, transparent: true, opacity: prop.opacity, side: THREE.DoubleSide, depthWrite: false });
       g.add(new THREE.Mesh(BaseScene.grid((a, b) => V(...prop.at(a, b)), 40, 72), m));
     }
   }
@@ -283,11 +280,11 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     const W = this.s.order[2];
     const [g0, g1] = varRange(this.s, W.v, this.state.p);
     const line = (a: number, b: number, n = 40) => Array.from({ length: n + 1 }, (_, i) => this.at(u, v, lerp(a, b, i / n)));
-    g.add(BaseScene.tube(line(g0, g1), 0.008, this.mat.guide));
+    g.add(this.polyline(line(g0, g1), { color: C.muted, width: PEN.fine, dashed: true, opacity: 0.7 }));
     if (!hit) return;
-    g.add(BaseScene.tube(line(hit.lo, hit.hi), 0.03, this.mat.skewer));
+    g.add(BaseScene.tube(line(hit.lo, hit.hi), 0.022, this.mat.skewer));
     for (const [w, tex, name] of [[hit.lo, W.loTex, W.loName], [hit.hi, W.hiTex, W.hiName]] as const) {
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), this.mat.skewer);
+      const dot = new THREE.Mesh(new THREE.SphereGeometry(0.05, 24, 16), this.mat.skewer);
       dot.position.copy(this.at(u, v, w));
       g.add(dot);
       // Name the surface, not its equation: finding the equation is often the question.
@@ -302,10 +299,18 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     const u = this.state.u;
     const [u0, u1] = this.uBounds();
     if (u < u0 - 1e-9 || u > u1 + 1e-9) return;
-    g.add(new THREE.Mesh(BaseScene.grid((a, b) => {
+    const at = (a: number, b: number) => {
       const v = lerp(...this.vBounds(u), a);
       return this.at(u, v, lerp(...this.wBounds(u, v), b));
-    }, 40, 24), this.mat.sheet));
+    };
+    g.add(new THREE.Mesh(BaseScene.grid(at, 40, 24), this.mat.sheet));
+    // Its outline, so the slice reads as a shape.
+    const n = 40, edge: THREE.Vector3[] = [];
+    for (let i = 0; i <= n; i++) edge.push(at(i / n, 0));
+    for (let i = 0; i <= n; i++) edge.push(at(1, i / n));
+    for (let i = n; i >= 0; i--) edge.push(at(i / n, 1));
+    for (let i = n; i >= 0; i--) edge.push(at(0, i / n));
+    g.add(this.polyline(edge, { color: C.posInk, width: PEN.fine, opacity: 0.8 }));
   }
 
   /** The small box at the skewer: its corner, its sizes in each variable, its edge lengths and its volume. */
@@ -352,7 +357,7 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     ];
     for (const f of faces) g.add(new THREE.Mesh(BaseScene.grid(f, 8, 8), this.mat.box));
     // The edges, and a label on the three from the corner.
-    const edgeLine = (f: (t: number) => THREE.Vector3) => new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 13 }, (_, i) => f(i / 12))), this.mat.boxEdge);
+    const edgeLine = (f: (t: number) => THREE.Vector3) => this.polyline(Array.from({ length: 13 }, (_, i) => f(i / 12)), { color: C.ink, width: PEN.fine, onTop: true });
     for (const [a, c] of [[0, 0], [1, 0], [0, 1], [1, 1]] as const) {
       g.add(edgeLine((t) => P(t, a, c)), edgeLine((t) => P(a, t, c)), edgeLine((t) => P(a, c, t)));
     }
@@ -364,21 +369,8 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
   }
 
   private buildGround() {
-    const g = this.groups.ground;
     const E = this.s.extent;
-    const grid: THREE.Vector3[] = [];
-    for (let x = -E; x <= E + 1e-9; x += 0.5) {
-      if (Math.abs(x) < 1e-9) continue;
-      grid.push(V(x, -E), V(x, E), V(-E, x), V(E, x));
-    }
-    const axes = [V(-E - 0.3, 0), V(E + 0.3, 0), V(0, -E - 0.3), V(0, E + 0.3), V(0, 0, -0.2), V(0, 0, 2 * E)];
-    g.add(
-      new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(grid), new THREE.LineBasicMaterial({ color: C.grid })),
-      new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(axes), new THREE.LineBasicMaterial({ color: C.axis })),
-    );
-    this.label(V(E + 0.55, 0), "x", g);
-    this.label(V(0, E + 0.55), "y", g);
-    this.label(V(0, 0, 2 * E + 0.25), "z", g);
+    this.drawFloor({ extent: E, axes: { z: [-0.2, 2 * E] } });
   }
 
   private click(ray: THREE.Ray) {
@@ -395,8 +387,11 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     // See through the solid while the skewer, the slice or the box is inside it.
     const inside = this.visible.has("skewer") || this.visible.has("sheet") || this.visible.has("element");
     for (const k of ["enter", "exit", "side", "cut"] as const) {
-      this.mat[k].opacity = inside ? 0.42 : 0.9;
-      this.mat[k].depthWrite = !inside;
+      const m = this.mat[k];
+      m.transparent = inside;
+      m.opacity = inside ? 0.36 : 1;
+      m.depthWrite = !inside;
+      m.needsUpdate = true;
     }
   }
 
@@ -422,8 +417,8 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     }
     this.mat.skewer.color.set(C.pos).lerp(hi, glow.get("skewer") ?? 0);
     this.mat.box.color.set(C.pos).lerp(hi, glow.get("element") ?? 0);
-    this.mat.sheet.opacity = 0.55 + 0.35 * (glow.get("sheet") ?? 0);
-    this.mat.shadow.opacity = 0.22 + 0.4 * (glow.get("shadow") ?? 0);
+    this.mat.sheet.opacity = 0.26 + 0.4 * (glow.get("sheet") ?? 0);
+    this.mat.shadow.opacity = 0.16 + 0.4 * (glow.get("shadow") ?? 0);
     return false;
   }
 }
