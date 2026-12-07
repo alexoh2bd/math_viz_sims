@@ -439,6 +439,7 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
   }
 
   protected tick(dt: number, glow: Map<FieldTarget, number>) {
+    const walkingBefore = this.walking;
     for (const w of this.wheels) w.obj.rotation.y += w.omega * dt * 1.2;
 
     const R = this.state.radius, n = this.cum.length - 1;
@@ -461,5 +462,7 @@ export class FieldScene3D extends BaseScene<FieldLayer, FieldTarget> implements 
     this.mat.edge.color.set(C.ink).lerp(hi, rim);
     this.mat.region.color.set(C.region).lerp(hi, (glow.get("region") ?? 0) * 0.7);
     this.mat.solid.emissive.copy(hi).multiplyScalar(0.35 * (glow.get("solid") ?? 0));
+    // Spinning paddle wheels and the walker keep the frame moving.
+    return walkingBefore || (this.groups.wheels.visible && this.wheels.some((w) => Math.abs(w.omega) > 1e-6));
   }
 }

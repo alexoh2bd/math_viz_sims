@@ -22,6 +22,13 @@ const requested = new URLSearchParams(location.search).get("id");
 const lesson = requested && Object.hasOwn(lessons, requested) ? lessons[requested]! : Object.values(lessons)[0]!;
 /** Who is signed in, if anyone; their progress is saved and they finish back at their lessons. */
 let user: User | null = null;
+// Asked before the scene is built, so the network and the geometry overlap.
+const boot = Promise.all([
+  me().catch(() => null),
+  fetch(`/api/progress/${encodeURIComponent(lesson.id)}`)
+    .then((r) => r.json() as Promise<{ solved?: string[] }>)
+    .catch(() => ({ solved: [] as string[] })),
+]);
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Which model the tutor runs on, picked in the chat header. */
@@ -473,11 +480,22 @@ const ui: ToolUI = {
     Object.assign(input, { type: "range", min: String(min), max: String(max), step: String(step), value: String(value) });
     input.setAttribute("aria-label", label);
     const out = el("output", "", fmt(value));
-    input.addEventListener("input", () => {
+    // A drag fires more inputs than frames: rebuild the scene once per frame, for the latest value.
+    let pending = false;
+    const apply = () => {
+      if (!pending) return;
+      pending = false;
       set(Number(input.value));
+    };
+    input.addEventListener("input", () => {
       out.textContent = fmt(Number(input.value));
+      if (!pending) requestAnimationFrame(apply);
+      pending = true;
     });
-    input.addEventListener("change", fidget);
+    input.addEventListener("change", () => {
+      apply();
+      fidget();
+    });
     return el("label", "slider", icon(ic), label, input, out);
   },
 };
@@ -502,7 +520,7 @@ function renderTools(step: Step) {
 }
 
 scene.onChange((c) => {
-  log("scene", c);
+  log("scene", c, spec.settles(c) ? `scene:${c.kind}` : undefined);
   const step = lesson.steps[current]!;
   if (scene.redrawsTools(c)) renderTools(step);
   if (step.answer.kind === "scene" && !solved.has(step.id)) {
@@ -588,7 +606,13 @@ function describeScene() {
 }
 
 const readoutBox = $("readouts");
+let readoutsSeen = "";
 function updateReadouts() {
+  requestAnimationFrame(updateReadouts);
+  // Nothing on screen changed, and neither did which readouts are on: nothing to do.
+  const seen = `${scene.revision}|${current}|${[...readouts].join()}|${[...taskTools].join()}`;
+  if (seen === readoutsSeen) return;
+  readoutsSeen = seen;
   const items = scene.readouts(readouts, liveTools(lesson.steps[current]!));
   const key = items.map(([k]) => k).join("|");
   if (readoutBox.dataset.key !== key) {
@@ -606,7 +630,6 @@ function updateReadouts() {
     const b = readoutBox.children[i]?.querySelector("b");
     if (b && b.textContent !== v) b.textContent = v;
   });
-  requestAnimationFrame(updateReadouts);
 }
 requestAnimationFrame(updateReadouts);
 
@@ -735,12 +758,7 @@ function offerBackground(text: string) {
 }
 
 async function start() {
-  const [signedIn, progress] = await Promise.all([
-    me().catch(() => null),
-    fetch(`/api/progress/${encodeURIComponent(lesson.id)}`)
-      .then((r) => r.json() as Promise<{ solved?: string[] }>)
-      .catch(() => ({ solved: [] as string[] })),
-  ]);
+  const [signedIn, progress] = await boot;
   user = signedIn;
   // Pick up at the first step not yet solved. With every step done, the lesson starts over, for review.
   const done = lesson.steps.filter((s) => progress.solved?.includes(s.id));

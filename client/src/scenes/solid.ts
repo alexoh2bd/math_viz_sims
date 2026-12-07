@@ -424,5 +424,6 @@ export class SolidScene3D extends BaseScene<SolidLayer, SolidTarget> implements 
     this.mat.box.color.set(C.pos).lerp(hi, glow.get("element") ?? 0);
     this.mat.sheet.opacity = 0.55 + 0.35 * (glow.get("sheet") ?? 0);
     this.mat.shadow.opacity = 0.22 + 0.4 * (glow.get("shadow") ?? 0);
+    return false;
   }
 }

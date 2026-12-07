@@ -1,4 +1,40 @@
-import { compile, type EvalFunction } from "mathjs";
+import {
+  absDependencies,
+  acosDependencies,
+  addDependencies,
+  asinDependencies,
+  atanDependencies,
+  cbrtDependencies,
+  compileDependencies,
+  cosDependencies,
+  cotDependencies,
+  create,
+  cscDependencies,
+  divideDependencies,
+  eDependencies,
+  type EvalFunction,
+  expDependencies,
+  type FactoryFunctionMap,
+  logDependencies,
+  multiplyDependencies,
+  piDependencies,
+  powDependencies,
+  secDependencies,
+  sinDependencies,
+  sqrtDependencies,
+  subtractDependencies,
+  tanDependencies,
+  unaryMinusDependencies,
+  unaryPlusDependencies,
+} from "mathjs/number";
+
+// Only what an answer can use, over plain numbers: the whole of mathjs is most of the lesson page's download.
+const { compile } = create({
+  absDependencies, acosDependencies, addDependencies, asinDependencies, atanDependencies, cbrtDependencies, compileDependencies,
+  cosDependencies, cotDependencies, cscDependencies, divideDependencies, eDependencies, expDependencies, logDependencies,
+  multiplyDependencies, piDependencies, powDependencies, secDependencies, sinDependencies, sqrtDependencies,
+  subtractDependencies, tanDependencies, unaryMinusDependencies, unaryPlusDependencies,
+} as FactoryFunctionMap);
 import type { Answer, CheckResult } from "./lesson.ts";
 
 /** Accept the symbols people type or paste: π, ², ×, a Unicode minus. */
@@ -15,6 +51,7 @@ function normalise(input: string): string {
     .replaceAll("φ", "phi")
     .replaceAll("ϕ", "phi")
     .replaceAll("ρ", "rho")
+    .replace(/\bln\s*\(/g, "log(")
     .replace(/√\s*([0-9.]+|[a-zA-Z]+)/g, "sqrt($1)")
     .replaceAll("√", "sqrt")
     .trim();

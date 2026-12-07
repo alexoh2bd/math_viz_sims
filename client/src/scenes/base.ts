@@ -43,6 +43,8 @@ export interface LessonScene {
   toolControls(tools: ReadonlySet<string>, ui: ToolUI): HTMLElement[];
   /** Whether a change alters the toolbar (a label, say), so it should be drawn again. */
   redrawsTools(c: SceneChange): boolean;
+  /** Counts frames drawn: it changes only when something on screen did, so readouts needn't be recomputed otherwise. */
+  readonly revision: number;
 }
 
 type Tween = { from: THREE.Vector3; to: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; t: number };
@@ -65,6 +67,9 @@ export abstract class BaseScene<L extends string, T extends string> {
   private readonly listeners: ((c: SceneChange) => void)[] = [];
   private camTween: Tween | null = null;
   protected pulses: { target: T; t: number }[] = [];
+  /** Something changed since the last frame drawn. Frames are drawn only then, or while something moves. */
+  private dirty = true;
+  revision = 0;
 
   constructor(host: HTMLElement, layers: readonly L[]) {
     this.host = host;
@@ -78,6 +83,7 @@ export abstract class BaseScene<L extends string, T extends string> {
 
     this.controls = new OrbitControls(this.camera, this.canvas);
     this.controls.enableDamping = true;
+    this.controls.addEventListener("change", () => this.invalidate());
 
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0xf3ebe4, 1.7));
     const sun = new THREE.DirectionalLight(0xffffff, 0.9);
@@ -108,8 +114,11 @@ export abstract class BaseScene<L extends string, T extends string> {
   protected abstract viewPosition(view: View): THREE.Vector3;
   /** A kind's own actions. */
   protected abstract applyOwn(action: SceneAction): void;
-  /** Per frame: animation, and how strongly each pulsing target glows (0 to 1). */
-  protected abstract tick(dt: number, glow: Map<T, number>): void;
+  /**
+   * Per frame: animation, and how strongly each pulsing target glows (0 to 1).
+   * Returns true while something is moving, so the frame must be drawn.
+   */
+  protected abstract tick(dt: number, glow: Map<T, number>): boolean;
   /** After layers change. */
   protected onLayers(): void {}
 
@@ -119,7 +128,13 @@ export abstract class BaseScene<L extends string, T extends string> {
     this.listeners.push(fn);
   }
 
+  /** Draw the next frame: call after changing anything on screen outside of tick. */
+  protected invalidate() {
+    this.dirty = true;
+  }
+
   protected emit(c: SceneChange) {
+    this.invalidate();
     for (const fn of this.listeners) fn(c);
   }
 
@@ -134,6 +149,7 @@ export abstract class BaseScene<L extends string, T extends string> {
   }
 
   apply(action: SceneAction) {
+    this.invalidate();
     switch (action.type) {
       case "showLayer":
         if (action.on) this.visible.add(action.layer as L);
@@ -157,6 +173,7 @@ export abstract class BaseScene<L extends string, T extends string> {
   }
 
   clearMarks() {
+    this.invalidate();
     for (const c of [...this.groups.marks.children]) {
       c.removeFromParent();
       if (c instanceof CSS2DObject) c.element.remove();
@@ -166,6 +183,7 @@ export abstract class BaseScene<L extends string, T extends string> {
   // ---------- helpers ----------
 
   protected applyVisibility() {
+    this.invalidate();
     for (const [name, g] of Object.entries(this.groups) as [string, THREE.Group][]) {
       if (name !== "ground" && name !== "marks") g.visible = this.visible.has(name as L);
     }
@@ -283,10 +301,14 @@ export abstract class BaseScene<L extends string, T extends string> {
     this.labels.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
+    this.invalidate();
   }
 
   private frame(dt: number) {
+    let moving = this.dirty || this.pulses.length > 0; // the frame after a pulse ends restores its colour
+    this.dirty = false;
     if (this.camTween) {
+      moving = true;
       const tw = this.camTween;
       tw.t = Math.min(1, tw.t + dt / 0.8);
       const k = 1 - (1 - tw.t) ** 3;
@@ -297,8 +319,11 @@ export abstract class BaseScene<L extends string, T extends string> {
     this.pulses = this.pulses.filter((p) => (p.t += dt) < 2.4);
     const glow = new Map<T, number>();
     for (const p of this.pulses) glow.set(p.target, Math.max(glow.get(p.target) ?? 0, Math.sin((Math.PI * p.t) / 1.2) ** 2));
-    this.tick(dt, glow);
-    this.controls.update();
+    if (this.tick(dt, glow)) moving = true;
+    if (this.controls.update()) moving = true; // still gliding after a drag (damping)
+    if (!moving && !this.dirty) return;
+    this.dirty = false;
+    this.revision++;
     this.renderer.render(this.scene, this.camera);
     this.labels.render(this.scene, this.camera);
   }

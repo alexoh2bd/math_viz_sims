@@ -413,8 +413,10 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   }
 
   protected tick(dt: number, glow: Map<SurfaceTarget, number>) {
+    let falling = false;
     for (const d of this.drops) {
       if (d.t >= 1) continue;
+      falling = true;
       const before = d.t;
       d.t = Math.min(1, d.t + dt / RAIN_SECONDS);
       const n = d.path.length - 1;
@@ -440,6 +442,7 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     pulse(this.mat.plane, COL.plane, glow.get("plane") ?? 0);
     pulse(this.mat.contour, COL.contour, glow.get("contours") ?? 0);
     this.mat.land.emissive.set(C.glow).multiplyScalar(0.3 * (glow.get("terrain") ?? 0));
+    return falling;
   }
 }
 
