@@ -229,6 +229,8 @@ function describeAnswer(lesson: Lesson, i: number) {
       return `$${a.target}$ (in ${a.vars.join(" and ")})`;
     case "number":
       return `${Number(a.target.toFixed(4))}`;
+    case "vector":
+      return `$\\langle ${a.target.join(", ")} \\rangle$ (in ${a.vars.join(", ")})`;
     case "scene":
       return "done in the scene, not typed";
   }
@@ -239,6 +241,7 @@ function mistakes(lesson: Lesson, i: number): string[] {
   if (a.kind === "choice") return a.options.flatMap((o) => (o.feedback ? [`"${o.label}": ${o.feedback}`] : []));
   if (a.kind === "expression") return (a.misconceptions ?? []).map((m) => `$${m.expr}$: ${m.feedback}`);
   if (a.kind === "number") return (a.misconceptions ?? []).map((m) => `${Number(m.value.toFixed(4))}: ${m.feedback}`);
+  if (a.kind === "vector") return (a.misconceptions ?? []).map((m) => `$\\langle ${m.expr.join(", ")} \\rangle$: ${m.feedback}`);
   return [];
 }
 

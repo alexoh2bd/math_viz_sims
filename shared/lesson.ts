@@ -7,6 +7,7 @@
 // show (readouts), and its own state, actions and changes.
 
 import type { FieldKind } from "./scenes/field.ts";
+import type { FlowKind } from "./scenes/flow.ts";
 import type { SolidKind } from "./scenes/solid.ts";
 import type { SurfaceKind } from "./scenes/surface.ts";
 
@@ -29,6 +30,13 @@ export type Answer<S = unknown> =
       vars: string[];
       target: string;
       misconceptions?: { expr: string; feedback: string }[];
+    }
+  | {
+      /** A vector typed as ⟨a, b, c⟩ (or with < > or ( )), each component an expression in `vars`. */
+      kind: "vector";
+      vars: string[];
+      target: [string, string, string];
+      misconceptions?: { expr: [string, string, string]; feedback: string }[];
     }
   | {
       kind: "number";
@@ -65,6 +73,7 @@ export interface SceneKinds {
   field: FieldKind;
   surface: SurfaceKind;
   solid: SolidKind;
+  flow: FlowKind;
 }
 export type SceneKind = keyof SceneKinds;
 

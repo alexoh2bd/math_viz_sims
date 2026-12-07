@@ -100,6 +100,34 @@ export function numberValue(input: string): number | null {
   return fn ? evalAt(fn, {}) : null;
 }
 
+/** The components of a typed vector, ⟨a, b, c⟩ or <a, b, c> or (a, b, c), or null if it isn't one. */
+export function vectorParts(input: string): string[] | null {
+  const m = /^\s*[⟨<(\[]\s*(.*?)\s*[⟩>)\]]\s*$/s.exec(input);
+  if (!m) return null;
+  // Split on commas outside brackets, so ⟨f(x, y), 0, 1⟩ has three parts.
+  const parts: string[] = [];
+  let depth = 0, start = 0;
+  const body = m[1]!;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    else if (ch === "," && depth === 0) {
+      parts.push(body.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(body.slice(start));
+  return parts.map((p) => p.trim());
+}
+
+/** True when two vectors agree component by component. */
+export function sameVector(a: readonly string[], b: readonly string[], vars: string[]): boolean {
+  return a.length === b.length && a.every((x, i) => sameExpression(x, b[i]!, vars));
+}
+
+const AXES = ["first", "second", "third"];
+
 /** Decide whether the learner's input answers the step. */
 export function checkAnswer(answer: Answer, input: string, state: unknown): CheckResult {
   switch (answer.kind) {
@@ -119,6 +147,25 @@ export function checkAnswer(answer: Answer, input: string, state: unknown): Chec
       if (sameExpression(input, answer.target, answer.vars)) return { ok: true };
       const m = answer.misconceptions?.find((mc) => sameExpression(input, mc.expr, answer.vars));
       return { ok: false, feedback: m?.feedback };
+    }
+    case "vector": {
+      if (!input.trim()) return { ok: false };
+      const parts = vectorParts(input);
+      if (!parts || parts.length !== 3 || parts.some((p) => !p)) {
+        return { ok: false, unreadable: true, feedback: "Type a vector with three components, like <2x, 0, -1>." };
+      }
+      const scope = Object.fromEntries(answer.vars.map((v) => [v, 0.7]));
+      const bad = parts.findIndex((p) => {
+        const fn = parse(p);
+        return !fn || evalAt(fn, scope) === null;
+      });
+      if (bad >= 0) return { ok: false, unreadable: true, feedback: `I couldn't read the ${AXES[bad]} component. Use only ${answer.vars.join(", ")}.` };
+      if (sameVector(parts, answer.target, answer.vars)) return { ok: true };
+      const m = answer.misconceptions?.find((mc) => sameVector(parts, mc.expr, answer.vars));
+      if (m) return { ok: false, feedback: m.feedback };
+      // Name the wrong components when only some are: that is where to look.
+      const wrong = parts.flatMap((p, i) => (sameExpression(p, answer.target[i]!, answer.vars) ? [] : [AXES[i]!]));
+      return { ok: false, feedback: wrong.length < 3 ? `The ${wrong.join(" and ")} ${wrong.length === 1 ? "component isn't" : "components aren't"} right yet.` : undefined };
     }
     case "number": {
       if (!input.trim()) return { ok: false };

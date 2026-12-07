@@ -292,6 +292,7 @@ function renderComposer(step: Step) {
     done ? "Ask anything about this step"
     : a.kind === "expression" ? "Type the formula, or ask a question"
     : a.kind === "number" ? "Type a number, or ask a question"
+    : a.kind === "vector" ? "Type a vector like <x, 0, 1>, or ask a question"
     : a.kind === "choice" ? "Pick an answer, or ask a question"
     : "Ask a question";
   reply.placeholder = basePlaceholder;
@@ -314,7 +315,7 @@ function renderComposer(step: Step) {
       chips.append(b);
     }
   }
-  if (a.kind === "expression" || a.kind === "number") reply.focus();
+  if (a.kind === "expression" || a.kind === "number" || a.kind === "vector") reply.focus();
 }
 
 compose.addEventListener("submit", (e) => {
@@ -323,7 +324,7 @@ compose.addEventListener("submit", (e) => {
   const text = reply.value.trim();
   if (!text) return;
   const kind = step.answer.kind;
-  const answerable = !solved.has(step.id) && (kind === "expression" || kind === "number");
+  const answerable = !solved.has(step.id) && (kind === "expression" || kind === "number" || kind === "vector");
   const r = answerable ? readAnswer(step, text) : null;
   learnerSays(text, Boolean(r && !r.unreadable), compose.dataset.spoken !== undefined);
   delete compose.dataset.spoken;
