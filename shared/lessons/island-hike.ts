@@ -1,5 +1,5 @@
 import type { LessonOfKind } from "../lesson.ts";
-import { gradientHeading, headingNear, type SurfaceScene } from "../scenes/surface.ts";
+import { angleBetween, gradient, gradientHeading, headingNear, slopeAt, type SurfaceScene } from "../scenes/surface.ts";
 
 const island: SurfaceScene = {
   kind: "surface",
@@ -50,7 +50,7 @@ export const islandHike: LessonOfKind<"surface"> = {
       title: "Read the map",
       intro: "First, the map. From above, the contour lines tell you how steep the ground is.",
       prompt:
-        "This is the island from above. Each contour line joins points at one height, every 50 m. Heading down from the summit to the sea, which walk is steeper: due east or due north? Click the island to move the hiker and check heights.",
+        "Each contour line joins points at one height, every 50 m. Tap the island to draw straight walks from the summit down to the sea: each white dot is a contour crossed. Heading down from the summit, which walk is steeper: due east or due north?",
       goal: "Read steepness from contour spacing: lines closer together mean a steeper slope. North is steeper because the lines are closer together in the y direction.",
       hints: [
         "Both walks drop the same 400 m from the summit to the sea. Which one does it over a shorter distance?",
@@ -62,9 +62,19 @@ export const islandHike: LessonOfKind<"surface"> = {
       explain:
         "A contour line is a level curve $f(x, y) = k$. If contours are drawn at equal steps in height, then wherever they bunch up, the height changes by the same amount over a shorter distance. That is steeper ground.\n\n" +
         "Where they spread out, the ground is gentle. A summit or a pit shows as small closed loops; flat ground has no lines at all.",
-      layers: ["terrain", "contours", "sea", "hiker"],
-      tools: ["hiker"],
-      onEnter: [{ type: "camera", view: "top" }, { type: "readout", name: "elevation", on: true }],
+      layers: ["terrain", "contours", "sea", "hiker", "route"],
+      tools: ["route"],
+      // A walk drawn due east or west answers "east", due north or south "north"; the learner locks in the one they mean.
+      pick: {
+        how: "Tap the island to draw walks",
+        lockIn: true,
+        read: (_s, c) => {
+          if (c.kind !== "route") return null;
+          const near = (a: number) => angleBetween(c.degrees, a) <= 35;
+          return near(90) || near(270) ? "north" : near(0) || near(180) ? "east" : null;
+        },
+      },
+      onEnter: [{ type: "camera", view: "default" }, { type: "readout", name: "elevation", on: true }],
       answer: {
         kind: "choice",
         correct: "north",
@@ -157,7 +167,7 @@ export const islandHike: LessonOfKind<"surface"> = {
       title: "Find the steepest way up",
       intro: "Due east and due north aren't the only ways to walk. Which way climbs fastest?",
       prompt:
-        "Turn the hiker with the heading slider. The slope ahead is the directional derivative $D_{\\mathbf u} f = f_x\\cos\\theta + f_y\\sin\\theta$, for the direction $\\mathbf u = (\\cos\\theta, \\sin\\theta)$. Find the heading that climbs most steeply.",
+        "Turn the hiker: drag the tip of its arrow, or use the heading slider. The ring round the hiker paints the slope ahead in every direction you turn through, coral uphill and teal downhill. The slope ahead is the directional derivative $D_{\\mathbf u} f = f_x\\cos\\theta + f_y\\sin\\theta$, for the direction $\\mathbf u = (\\cos\\theta, \\sin\\theta)$. Find the heading that climbs most steeply.",
       goal: "Discover by turning that the steepest climb is at θ ≈ 117°, the direction of ∇f = (−1, 2), and that it does not point at the summit (135°).",
       hints: [
         "Watch the slope-ahead readout as you turn. Where does it peak?",
@@ -228,42 +238,28 @@ export const islandHike: LessonOfKind<"surface"> = {
       title: "Where does the rain go?",
       intro: "Last one: it starts to rain.",
       prompt:
-        "Rain runs the steepest way down, along $-\\nabla f$. Click the island to drop raindrops and watch where they run. How do their paths cross the contour lines?",
-      goal: "See that ∇f is perpendicular to the level curves: along a contour f doesn't change, so ∇f · u = 0 there.",
+        "Rain runs the steepest way down, along $-\\nabla f$: watch it stream off the island, and tap to drop more. Now turn the hiker to walk along the contour line through your spot, neither climbing nor dropping. How does that direction sit against the rain?",
+      goal: "Find the level direction (slope ahead 0) and see that it is perpendicular to ∇f, so the rain, running along −∇f, crosses every contour at right angles.",
       hints: [
-        "Drop a few raindrops in different places and look closely where each path meets a contour.",
+        "Turn until the slope-ahead readout is $0$: on the ring, that's where coral turns to teal.",
         "Along a contour line the height doesn't change, so the slope in that direction is $0$. What does $\\nabla f \\cdot \\mathbf u = 0$ say about the angle between them?",
       ],
       insight:
-        "At right angles. Along a contour $f$ stays the same, so $\\nabla f \\cdot \\mathbf u = 0$: the gradient is perpendicular to the level curve through every point. Water always runs straight across the contours.",
+        "Level ground is at right angles to the rain. Along a contour $f$ stays the same, so $\\nabla f \\cdot \\mathbf u = 0$: the gradient is perpendicular to the level curve through every point. The rain runs along $-\\nabla f$, so it always crosses the contours straight on.",
       say: "Straight across, every time.",
       result: "Rain runs along $-\\nabla f$, crossing every contour at right angles.",
       explain:
         "Rain is pulled straight down, and the ground pushes back; what's left over moves the water along the ground, the steepest way down. That is the direction where $D_{\\mathbf u} f$ is most negative: $\\mathbf u$ pointing along $-\\nabla f$.\n\n" +
         "The same idea runs through physics: heat flows along minus the gradient of temperature, and a ball rolls along minus the gradient of height.",
-      layers: ["terrain", "contours", "sea", "hiker", "gradient", "rain"],
-      tools: ["rain"],
-      onEnter: [{ type: "camera", view: "top" }, { type: "rain", x: 1, y: -1 }],
+      layers: ["terrain", "contours", "sea", "hiker", "gradient", "rain", "streams", "heading"],
+      tools: ["heading", "rain"],
+      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "camera", view: "top" }, { type: "readout", name: "heading", on: true }, { type: "rain", x: 1, y: -1 }],
       answer: {
-        kind: "choice",
-        correct: "right",
-        options: [
-          { id: "right", label: "At right angles" },
-          {
-            id: "shallow",
-            label: "At a shallow angle",
-            feedback: "Zoom in where a path meets a contour line. What angle do you see?",
-            mistake: "Doesn't see that $\\nabla f$ is perpendicular to the level curves",
-            say: "Look closer.",
-          },
-          {
-            id: "along",
-            label: "Along the contours",
-            feedback: "Water moving along a contour would stay at one height. Would it ever reach the sea?",
-            mistake: "Confuses the direction along a contour with the steepest way down",
-            say: "Would it ever reach the sea?",
-          },
-        ],
+        kind: "scene",
+        check: (s) => {
+          const [fx, fy] = gradient(island, s.x, s.y);
+          return { ok: Math.hypot(s.x - 1, s.y + 1) < 0.05 && Math.abs(slopeAt(island, s.x, s.y, s.heading)) < 0.06 * Math.hypot(fx, fy) };
+        },
       },
     },
   ],

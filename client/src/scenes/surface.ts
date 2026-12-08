@@ -1,4 +1,5 @@
 import { CloudRain, Compass } from "lucide";
+import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import * as THREE from "three";
 import type { LessonOfKind, SceneAction, View } from "../../../shared/lesson.ts";
 import {
@@ -8,13 +9,16 @@ import {
   norm360,
   rainPath,
   slopeAt,
+  straightWalk,
+  summit,
   SURFACE_LAYERS,
   type SurfaceLayer,
   type SurfaceScene,
   type SurfaceState,
   type SurfaceTarget,
 } from "../../../shared/scenes/surface.ts";
-import { arrowHead, BaseScene, C, fadeTexture, type LessonScene, matte, PEN, type ToolUI, V } from "./base.ts";
+import { arrowHead, BaseScene, C, type LessonScene, matte, PEN, type ToolUI, V } from "./base.ts";
+import { Particles } from "./particles.ts";
 
 const COL = {
   sea: C.water,
@@ -29,16 +33,18 @@ const COL = {
   rain: 0x4a90c8,
 };
 
-/** Ground colour by height: pale sand at the shore, soft sage slopes, stone near the top, and blue-grey under the sea. Muted, so the lines on it read. */
+/** Ground colour by height, like a relief map: sand at the shore, greens up the slopes, rock and then pale stone at the top, blue-grey under the sea. */
 function landColour(z: number, top: number): THREE.Color {
   const stops: [number, number][] = [
-    [-0.6, 0xb4c6cf],
-    [0, 0xe6dec8],
-    [0.14, 0xe6dec8],
-    [0.34, 0xd2dbbf],
-    [0.62, 0xb5c4a2],
-    [0.84, 0xc9bca6],
-    [1, 0xf1ede6],
+    [-0.6, 0x8fb3c4],
+    [-0.05, 0xd9d2b4],
+    [0, 0xeadfbb],
+    [0.1, 0xe3dcb2],
+    [0.24, 0xbfd39a],
+    [0.46, 0x8fbb78],
+    [0.66, 0x7fa06a],
+    [0.84, 0xb7a487],
+    [1, 0xf4f1ea],
   ];
   const t = z <= 0 ? z : z / top;
   for (let i = 1; i < stops.length; i++) {
@@ -50,13 +56,23 @@ function landColour(z: number, top: number): THREE.Color {
 
 /** Top shows the whole map; the others look at the hiker, from the south, so east is to the right. */
 const VIEWS: Record<View, { az: number; el: number; k: number }> = {
-  default: { az: -0.5, el: 0.5, k: 1.85 },
+  default: { az: 0.3, el: 0.78, k: 2.4 },
   top: { az: 0, el: 1.53, k: 2.0 },
-  side: { az: 0, el: 0.1, k: 1.5 },
+  side: { az: 0, el: 0.16, k: 2.15 },
 };
 
 const RAIN_SECONDS = 2.2;
 const MAX_TRAILS = 10;
+/** Walks from the summit kept on the map, newest bold, older ones faint, to compare. */
+const MAX_ROUTES = 4;
+/** The slope ring around the hiker: how many slices it paints, and its radii. */
+const RING_BINS = 72;
+const RING = { inner: 0.28, outer: 0.42 };
+/** How long the island takes to rise out of the sea when the lesson opens. */
+const RISE_SECONDS = 1.3;
+/** How close (in pixels) a press must be to the heading arrow's tip to grab it. */
+const GRAB_PX = { mouse: 20, touch: 32 };
+const easeOut = (t: number) => 1 - (1 - t) ** 3;
 
 /** A surface z = f(x, y) as an island, with a hiker, slices, slopes, the gradient and rain. */
 export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> implements LessonScene {
@@ -67,10 +83,27 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   private terrain!: THREE.Mesh;
   private hikerTool = false;
   private rainTool = false;
+  private routeTool = false;
+  private headingTool = false;
+  private routes: THREE.Group[] = [];
+  /** The headings the learner has swept through since the hiker last moved: those slices of the slope ring are painted. */
+  private readonly swept = new Set<number>();
+  private headingSlider: HTMLElement | null = null;
+  private readonly tip = new THREE.Object3D();
+  private readonly tipHalo: THREE.Mesh;
+  private dragging = false;
+  private hoverTip = false;
+  private readonly streams: Particles;
+  private seaMat!: THREE.ShaderMaterial;
+  private clock = 0;
+  private risen = 0;
   private drops: { path: [number, number][]; t: number; ball: THREE.Mesh; trail: THREE.Group }[] = [];
   private readonly mat = {
     land: matte({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.92 }),
-    sea: matte({ color: COL.sea, transparent: true, opacity: 0.62, depthWrite: false, roughness: 0.35, alphaMap: fadeTexture(0.72) }),
+    earth: matte({ vertexColors: true, roughness: 0.95 }),
+    waterWall: matte({ color: 0x7fb0d6, transparent: true, opacity: 0.5, depthWrite: false, roughness: 0.3, side: THREE.DoubleSide }),
+    ring: new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, toneMapped: false }),
+    route: new THREE.MeshBasicMaterial({ color: C.pos }),
     hiker: matte({ color: C.pos, roughness: 0.5 }),
     pinDot: new THREE.MeshBasicMaterial({ color: 0xffffff }),
     east: new THREE.MeshBasicMaterial({ color: COL.east }),
@@ -101,12 +134,46 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     this.controls.maxDistance = 30;
     this.controls.maxPolarAngle = Math.PI * 0.49;
 
+    this.tipHalo = new THREE.Mesh(
+      new THREE.RingGeometry(0.1, 0.15, 40),
+      new THREE.MeshBasicMaterial({ color: C.ink, transparent: true, opacity: 0.22, depthTest: false, depthWrite: false, side: THREE.DoubleSide }),
+    );
+    this.tipHalo.rotation.x = -Math.PI / 2;
+    this.tipHalo.renderOrder = 15;
+    this.tipHalo.userData.noGlow = true;
+    this.tip.add(this.tipHalo);
+    this.scene.add(this.tip);
+
     this.buildTerrain();
     this.buildContours();
     this.buildSea();
     this.buildGround();
     this.buildAtHiker();
+    // Rain running off the island all the time: the steepest way down, faster where it is steeper.
+    const [dx0, dx1] = this.s.domain.x, [dy0, dy1] = this.s.domain.y;
+    this.streams = new Particles(
+      (x, y) => {
+        const [fx, fy] = gradient(this.s, x, y);
+        return [-fx, -fy];
+      },
+      {
+        extent: Math.max(-dx0, dx1, -dy0, dy1),
+        y: 0,
+        count: 520,
+        width: 0.013,
+        trail: 6,
+        sample: 0.03,
+        speed: [0.2, 1.1],
+        slow: 0x9cc3e3,
+        fast: 0x1f5f9e,
+        inside: (x, y) => inDomain(this.s, x, y) && this.s.f(x, y) > 0.15,
+        alive: (x, y) => inDomain(this.s, x, y) && (!this.s.sea || this.s.f(x, y) > 0),
+        height: (x, y) => this.h(x, y) + 0.035,
+      },
+    );
+    this.groups.streams.add(this.streams.mesh);
     this.onClick((ray) => this.click(ray));
+    this.listenForTip();
     this.start();
   }
 
@@ -115,7 +182,14 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   setTools(tools: ReadonlySet<string>) {
     this.hikerTool = tools.has("hiker");
     this.rainTool = tools.has("rain");
-    this.setPicking(this.hikerTool || this.rainTool);
+    this.routeTool = tools.has("route");
+    this.headingTool = tools.has("heading");
+    if (this.routeTool) {
+      this.visible.add("route");
+      this.applyVisibility();
+    }
+    this.setPicking(this.hikerTool || this.rainTool || this.routeTool);
+    this.invalidate();
   }
 
   redrawsTools() {
@@ -125,7 +199,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   toolControls(tools: ReadonlySet<string>, ui: ToolUI): HTMLElement[] {
     const out: HTMLElement[] = [];
     if (tools.has("heading")) {
-      out.push(ui.slider("Heading θ", Compass, { min: 0, max: 359, step: 1, value: Math.round(this.state.heading) }, (v) => this.setHeading(v), (v) => `${v.toFixed(0)}°`));
+      this.headingSlider = ui.slider("Heading θ", Compass, { min: 0, max: 359, step: 1, value: Math.round(this.state.heading) }, (v) => this.setHeading(v), (v) => `${v.toFixed(0)}°`);
+      out.push(this.headingSlider);
     }
     if (tools.has("rain")) {
       const b = ui.button("Rain", CloudRain, () => this.dropRain(this.state.x, this.state.y));
@@ -170,13 +245,20 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const [x0, x1] = this.s.domain.x, [y0, y1] = this.s.domain.y;
     this.state.x = Math.min(x1, Math.max(x0, x));
     this.state.y = Math.min(y1, Math.max(y0, y));
+    this.swept.clear();
     this.buildAtHiker();
     this.emit({ kind: "move", x: this.state.x, y: this.state.y, z: this.s.f(this.state.x, this.state.y) });
   }
 
   setHeading(degrees: number) {
-    this.state.heading = norm360(degrees);
+    const from = this.state.heading, to = norm360(degrees);
+    // Paint the ring's slices between the old heading and the new, the short way round.
+    const turn = ((to - from + 540) % 360) - 180;
+    const steps = Math.max(1, Math.ceil(Math.abs(turn) / (360 / RING_BINS / 2)));
+    for (let k = 0; k <= steps; k++) this.swept.add(Math.floor(norm360(from + (turn * k) / steps) / (360 / RING_BINS)) % RING_BINS);
+    this.state.heading = to;
     this.buildHeading();
+    this.syncHeadingSlider();
     this.emit({ kind: "heading", degrees: this.state.heading, slope: slopeAt(this.s, this.state.x, this.state.y, this.state.heading) });
   }
 
@@ -283,21 +365,67 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
         if (Number.isFinite(lx)) this.label(V(lx, -0.14, c + 0.05), String(c), this.groups.contours, "contour-label");
       }
     }
-    this.contourLines = this.segments(lines, { color: COL.contour, width: PEN.hair, opacity: 0.55 });
+    // Every whole-number contour is an index line, drawn heavier, as on a survey map.
+    const index: THREE.Vector3[] = [], minor: THREE.Vector3[] = [];
+    for (let k = 0; k < lines.length; k += 2) (Number.isInteger(Math.round((lines[k]!.y - 0.012) * 1000) / 1000) ? index : minor).push(lines[k]!, lines[k + 1]!);
+    this.contourLines = new THREE.Group();
+    this.contourLines.add(this.segments(minor, { color: COL.contour, width: PEN.hair, opacity: 0.5 }), this.segments(index, { color: 0x4d4b45, width: PEN.fine, opacity: 0.75 }));
     this.groups.contours.add(this.contourLines);
   }
-  private contourLines!: THREE.Object3D;
+  private contourLines!: THREE.Group;
 
-  /** The sea: water over the sea floor that thins out to nothing past the island, instead of ending at an edge. */
+  /**
+   * The island as a block cut from the world, like a museum relief: the sea a
+   * glassy oval that shimmers, and round the edge a wall showing the water's
+   * depth over the earth beneath.
+   */
   private buildSea() {
     if (!this.s.sea) return;
     const { cx, cy, rx, ry } = this.oval;
-    const k = 1.38;
-    const sea = new THREE.Mesh(new THREE.PlaneGeometry(2 * rx * k, 2 * ry * k), this.mat.sea);
+    const n = 220, base = this.seaFloor - 0.32;
+    const rim = (b: number) => {
+      const x = cx + rx * Math.cos(2 * Math.PI * b), y = cy + ry * Math.sin(2 * Math.PI * b);
+      return { x, y, top: this.h(x, y) };
+    };
+    // The earth wall, banded: darker below, the colour of the ground at its top edge.
+    const earth = BaseScene.grid((a, b) => {
+      const p = rim(a);
+      return V(p.x, p.y, base + (p.top - base) * b);
+    }, n, 1, (a, b) => {
+      const p = rim(a);
+      return b < 0.5 ? new THREE.Color(0x8b7a62) : landColour(p.top, this.top).multiplyScalar(0.92);
+    });
+    this.groups.sea.add(new THREE.Mesh(earth, this.mat.earth));
+    const water = BaseScene.grid((a, b) => {
+      const p = rim(a);
+      return V(p.x, p.y, Math.min(0, p.top) + (0 - Math.min(0, p.top)) * b);
+    }, n, 1);
+    const wall = new THREE.Mesh(water, this.mat.waterWall);
+    wall.renderOrder = 1;
+    this.groups.sea.add(wall);
+    // The sea's surface: an oval of water with slow glints moving over it.
+    this.seaMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(COL.sea) } },
+      vertexShader: "varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
+      fragmentShader: `
+        uniform float uTime; uniform vec3 uColor; varying vec2 vP;
+        void main() {
+          float w = sin(vP.x * 5.0 + uTime * 0.9) * sin(vP.y * 6.5 - uTime * 0.7) + 0.6 * sin((vP.x + vP.y) * 9.0 + uTime * 1.3);
+          float glint = smoothstep(1.05, 1.5, w);
+          vec3 col = mix(uColor, vec3(1.0), 0.12 + 0.35 * glint);
+          gl_FragColor = vec4(col, 0.66 + 0.2 * glint);
+          #include <colorspace_fragment>
+        }`,
+    });
+    const sea = new THREE.Mesh(new THREE.CircleGeometry(1, 128), this.seaMat);
+    sea.scale.set(rx, ry, 1);
     sea.rotation.x = -Math.PI / 2;
     sea.position.copy(V(cx, cy, 0));
     sea.renderOrder = 1;
     this.groups.sea.add(sea);
+    this.contactShadow(cx, cy, rx * 1.18, ry * 1.22, base, 0.22, this.groups.ground);
   }
 
   private buildGround() {
@@ -305,10 +433,18 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     this.drawFloor({
       extent: Math.max(-x0, x1),
       extentY: Math.max(-y0, y1),
-      z: this.s.sea ? 0.01 : this.seaFloor,
+      z: this.s.sea ? this.seaFloor - 0.32 : this.seaFloor,
       grid: !this.s.sea,
-      axes: { x: "$x$ east", y: "$y$ north" },
+      // North's label would sit behind the island; a compass at the front corner says it instead.
+      axes: { x: "$x$ east", y: "" },
     });
+    if (this.s.sea) {
+      const { cx, cy, rx, ry } = this.oval;
+      const z = this.seaFloor - 0.32, at = { x: cx - rx * 0.95, y: cy - ry * 1.05 };
+      const a = V(at.x, at.y - 0.3, z), b = V(at.x, at.y + 0.3, z);
+      this.groups.ground.add(this.segments([a, b, b, V(at.x - 0.09, at.y + 0.19, z), b, V(at.x + 0.09, at.y + 0.19, z)], { color: C.ink, width: PEN.line }));
+      this.label(V(at.x, at.y + 0.52, z), "N", this.groups.ground, "axis-label compass");
+    }
   }
 
   /** Everything drawn at the hiker: the hiker, the slices east and north, the heading, the gradient, the tangent plane. */
@@ -331,8 +467,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     dot.lookAt(new THREE.Vector3(0, dot.position.y, 1));
     pin.add(cone, bulb, dot);
     pin.position.copy(V(x, y, Math.max(z, this.seaFloor)));
-    // Face the dot at the default camera, from the south-west.
-    pin.rotation.y = -0.5;
+    // Face the dot at the default camera, from the south-east.
+    pin.rotation.y = 0.3;
     this.groups.hiker.add(pin);
     this.contactShadow(x, y, 0.11, 0.11, Math.max(z, this.seaFloor) + 0.012, 0.32, this.groups.hiker);
 
@@ -389,7 +525,9 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const z = this.s.f(x, y);
     const t = (heading * Math.PI) / 180, ux = Math.cos(t), uy = Math.sin(t);
     const slope = slopeAt(this.s, x, y, heading);
-    this.drapedArrow(g, x, y, ux, uy, 0.7, this.mat.heading, 0.014);
+    const tipAt = this.drapedArrow(g, x, y, ux, uy, 0.7, this.mat.heading, 0.014);
+    this.tip.position.copy(tipAt);
+    this.buildSlopeRing(g);
     const path: THREE.Vector3[] = [];
     for (let k = 0; k <= 80; k++) {
       const s = (k / 80) * 4;
@@ -400,6 +538,166 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     if (path.length > 1) g.add(this.polyline(path, { color: COL.heading, width: PEN.fine, dashed: true, opacity: 0.8 }));
     const L = 0.75;
     g.add(this.segments([V(x - ux * L, y - uy * L, z - slope * L), V(x + ux * L, y + uy * L, z + slope * L)], { color: COL.ahead, width: PEN.bold }));
+  }
+
+  /**
+   * A ring on the ground round the hiker, coloured by the slope you would walk
+   * at in each direction: coral uphill, teal downhill, pale where it is level.
+   * Only the directions the learner has turned through are painted, so the
+   * ring fills in as they explore.
+   */
+  private buildSlopeRing(g: THREE.Group) {
+    const { x, y } = this.state;
+    const [fx, fy] = gradient(this.s, x, y);
+    const m = Math.hypot(fx, fy) || 1;
+    const per = 4, n = RING_BINS * per;
+    const pos: number[] = [], col: number[] = [], idx: number[] = [];
+    const up = new THREE.Color(C.pos), down = new THREE.Color(0x2f9e8f), level = new THREE.Color(0xf3efe8), c = new THREE.Color();
+    for (let i = 0; i <= n; i++) {
+      const deg = (360 * i) / n, t = (deg * Math.PI) / 180;
+      const k = (fx * Math.cos(t) + fy * Math.sin(t)) / m;
+      const bin = Math.floor(deg / (360 / RING_BINS)) % RING_BINS;
+      const painted = this.swept.has(bin);
+      c.copy(level).lerp(k >= 0 ? up : down, Math.abs(k) ** 0.8);
+      const a = painted ? 0.95 : 0.5;
+      if (!painted) c.set(0xffffff);
+      for (const r of [RING.inner, RING.outer]) {
+        const p = this.on(x + r * Math.cos(t), y + r * Math.sin(t), 0.04);
+        pos.push(p.x, p.y, p.z);
+        col.push(c.r, c.g, c.b, a);
+      }
+      if (i < n) idx.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
+    }
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute("color", new THREE.Float32BufferAttribute(col, 4));
+    geo.setIndex(idx);
+    const ring = new THREE.Mesh(geo, this.mat.ring);
+    ring.renderOrder = 4;
+    ring.userData.noGlow = true;
+    g.add(ring);
+  }
+
+  /** Moves the Heading slider to the heading, unless the learner is holding it. */
+  private syncHeadingSlider() {
+    const input = this.headingSlider?.querySelector("input");
+    if (!input || document.activeElement === input) return;
+    input.value = String(Math.round(this.state.heading));
+    const out = this.headingSlider!.querySelector("output");
+    if (out) out.textContent = `${this.state.heading.toFixed(0)}°`;
+  }
+
+  /** A straight walk from the summit towards where the learner clicked, down to the sea, with a dot wherever it crosses a contour. */
+  private drawRoute(x: number, y: number) {
+    const top = summit(this.s);
+    if (Math.hypot(x - top.x, y - top.y) < 0.05) return;
+    const degrees = norm360((Math.atan2(y - top.y, x - top.x) * 180) / Math.PI);
+    const walk = straightWalk(this.s, top.x, top.y, degrees);
+    const g = new THREE.Group();
+    const pts = walk.path.filter((_, k) => k % 4 === 0 || k === walk.path.length - 1).map(([a, b]) => this.on(a, b, 0.04));
+    g.add(this.polyline(pts, { color: C.pos, width: PEN.bold + 0.6 }));
+    const dot = new THREE.SphereGeometry(0.038, 14, 10);
+    const dotMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    // The coral rim writes no depth, so the white dot inside it still draws over it.
+    const ringMat = new THREE.MeshBasicMaterial({ color: C.posInk, depthWrite: false });
+    for (let k = 1; k < walk.path.length; k++) {
+      const a = this.s.f(...walk.path[k - 1]!), b = this.s.f(...walk.path[k]!);
+      for (const c of this.s.contours) {
+        if ((a - c) * (b - c) >= 0) continue;
+        const p = this.on(...walk.path[k]!, 0.05);
+        const outer = new THREE.Mesh(dot, ringMat);
+        outer.scale.setScalar(1.35);
+        const inner = new THREE.Mesh(dot, dotMat);
+        outer.position.copy(p);
+        inner.position.copy(p);
+        outer.renderOrder = 5;
+        inner.renderOrder = 6;
+        inner.scale.setScalar(0.9);
+        g.add(outer, inner);
+      }
+    }
+    const [ex, ey] = walk.path.at(-1)!;
+    const tag = document.createElement("div");
+    tag.className = "name-tag handle-tag";
+    tag.textContent = `${walk.length.toFixed(1)} to the sea`;
+    const o = new CSS2DObject(tag);
+    o.position.copy(this.on(ex, ey, 0.12));
+    o.center.set(0.5, 1.4);
+    g.add(o);
+    this.groups.route.add(g);
+    this.routes.push(g);
+    while (this.routes.length > MAX_ROUTES) {
+      const old = this.routes.shift()!;
+      BaseScene.clear(old);
+      old.removeFromParent();
+    }
+    // Older walks fade back, so the newest reads first.
+    this.routes.forEach((r, i) => {
+      const faint = i < this.routes.length - 1;
+      r.traverse((o) => {
+        const m = (o as THREE.Mesh).material as THREE.Material & { opacity: number };
+        if (m && "opacity" in m) {
+          m.transparent = faint;
+          m.opacity = faint ? 0.35 : 1;
+        }
+        if (o instanceof CSS2DObject) o.element.style.opacity = faint ? "0.5" : "1";
+      });
+    });
+    this.state.route = { degrees, length: walk.length };
+    this.invalidate();
+    this.emit({ kind: "route", degrees, length: walk.length, drop: walk.drop });
+  }
+
+  /**
+   * Turning the hiker by hand: press on the tip of the heading arrow and drag
+   * it round; the camera holds still meanwhile.
+   */
+  private listenForTip() {
+    const canvas = this.canvas;
+    const near = (e: PointerEvent) => {
+      if (!this.headingTool || !this.visible.has("heading")) return false;
+      const p = this.onPage(this.tip.getWorldPosition(new THREE.Vector3()));
+      return p !== null && Math.hypot(p.x - e.clientX, p.y - e.clientY) < (e.pointerType === "touch" ? GRAB_PX.touch : GRAB_PX.mouse);
+    };
+    canvas.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (!near(e)) return;
+        e.stopImmediatePropagation();
+        e.preventDefault();
+        canvas.setPointerCapture(e.pointerId);
+        this.dragging = true;
+        this.controls.enabled = false;
+        canvas.style.cursor = "grabbing";
+        this.invalidate();
+      },
+      { capture: true },
+    );
+    canvas.addEventListener("pointermove", (e) => {
+      if (this.dragging) {
+        const r = this.canvas.getBoundingClientRect();
+        const ray = new THREE.Raycaster();
+        ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
+        const { x, y } = this.state;
+        const hit = ray.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 1, 0), -this.h(x, y)), new THREE.Vector3());
+        if (hit) this.setHeading((Math.atan2(-hit.z - y, hit.x - x) * 180) / Math.PI);
+        return;
+      }
+      if (e.buttons) return;
+      const hover = near(e);
+      if (hover !== this.hoverTip) this.invalidate();
+      this.hoverTip = hover;
+      canvas.style.cursor = hover ? "grab" : "";
+    });
+    const end = () => {
+      if (!this.dragging) return;
+      this.dragging = false;
+      this.controls.enabled = true;
+      canvas.style.cursor = "grab";
+      this.invalidate();
+    };
+    canvas.addEventListener("pointerup", end);
+    canvas.addEventListener("pointercancel", end);
   }
 
   /**
@@ -423,11 +721,12 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   }
 
   private click(ray: THREE.Ray) {
-    if (!this.hikerTool && !this.rainTool) return;
+    if (!this.hikerTool && !this.rainTool && !this.routeTool) return;
     const hit = new THREE.Raycaster(ray.origin, ray.direction).intersectObject(this.terrain)[0];
     if (!hit) return;
     const x = hit.point.x, y = -hit.point.z;
-    if (this.rainTool) this.dropRain(x, y);
+    if (this.routeTool) this.drawRoute(x, y);
+    else if (this.rainTool) this.dropRain(x, y);
     else this.setPoint(x, y);
   }
 
@@ -439,7 +738,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const [x0, x1] = this.s.domain.x, [y0, y1] = this.s.domain.y;
     if (this.view === "top") return V((x0 + x1) / 2, (y0 + y1) / 2, 0);
     const { x, y } = this.state;
-    return V(x * 0.6 + (x0 + x1) * 0.2, y * 0.6 + (y0 + y1) * 0.2, Math.max(0, this.s.f(x, y)) * 0.8);
+    // Mostly the island, a little towards the hiker, so the whole block stays in frame.
+    return V(x * 0.3 + (x0 + x1) * 0.35, y * 0.3 + (y0 + y1) * 0.35, Math.max(0, this.s.f(x, y)) * 0.35);
   }
 
   protected viewPosition(view: View) {
@@ -451,6 +751,27 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
 
   protected tick(dt: number, glow: Map<SurfaceTarget, number>) {
     let falling = false;
+    this.clock += dt;
+    // The island rises out of the sea when the lesson opens.
+    if (this.risen < 1) {
+      this.risen = Math.min(1, this.risen + dt / RISE_SECONDS);
+      const k = Math.max(0.02, easeOut(this.risen));
+      for (const g of [this.groups.terrain, this.groups.contours, this.groups.hiker, this.groups.sea]) g.scale.y = k;
+      falling = true;
+    }
+    if (this.seaMat && this.groups.sea.visible) {
+      this.seaMat.uniforms.uTime!.value = this.clock;
+      falling = true;
+    }
+    if (this.groups.streams.visible) {
+      this.streams.update(dt);
+      falling = true;
+    }
+    // The heading arrow's tip, while it can be turned by hand: a halo that swells under the pointer.
+    this.tip.visible = this.headingTool && this.visible.has("heading");
+    const held = this.dragging || this.hoverTip;
+    this.tipHalo.scale.setScalar(held ? 1.3 : 1);
+    (this.tipHalo.material as THREE.MeshBasicMaterial).opacity = held ? 0.4 : 0.22;
     for (const d of this.drops) {
       if (d.t >= 1) continue;
       falling = true;

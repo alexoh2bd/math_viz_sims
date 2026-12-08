@@ -336,6 +336,10 @@ function enterStep(i: number) {
   const predict = guessing();
   if (predict) tutorSays(predict.prompt, { spoken: predict.say });
   else tutorSays(step.prompt, { spoken: step.intro });
+  for (const layer of [...(predict?.scene?.layers ?? []), ...(solved.has(step.id) ? [] : (step.pick?.layers ?? []))]) {
+    scene.apply({ type: "showLayer", layer, on: true } as SceneAction);
+  }
+  for (const layer of predict?.scene?.hide ?? []) scene.apply({ type: "showLayer", layer, on: false } as SceneAction);
   scene.setTools(liveTools(step));
   renderComposer(step);
   renderTools(step);
@@ -347,6 +351,7 @@ function enterStep(i: number) {
 function guess(step: Step, option: string) {
   guesses.set(step.id, option);
   log("guess", { step: step.id, guess: option });
+  for (const layer of step.predict?.scene?.hide ?? []) scene.apply({ type: "showLayer", layer, on: true } as SceneAction);
   sounds.tick();
   tutorSays(step.prompt, { spoken: step.intro });
   scene.setTools(liveTools(step));
@@ -396,11 +401,11 @@ function renderComposer(step: Step) {
   basePlaceholder =
     ending ? "In your own words"
     : done ? "Ask about this step"
-    : predict ? "Make a guess"
+    : predict ? (predict.scene?.how ?? "Make a guess")
     : a.kind === "expression" ? "Type the formula"
     : a.kind === "number" ? "Type a number"
     : a.kind === "vector" ? "Type a vector, like ⟨x, 0, 1⟩"
-    : a.kind === "choice" ? "Pick one, or ask"
+    : a.kind === "choice" ? (step.pick?.how ?? "Pick one, or ask")
     : "Ask a question";
   reply.placeholder = basePlaceholder;
   renderSend();
@@ -424,6 +429,7 @@ function renderComposer(step: Step) {
       const b = el("button", "chip");
       setTex(b, o.label);
       b.type = "button";
+      b.dataset.option = o.id;
       b.addEventListener("click", () => {
         learnerSays(o.label);
         guess(step, o.id);
@@ -694,7 +700,8 @@ function goOn() {
 
 /** The tools live now: the step's own, and any a task from the tutor brought out. The tools that would answer a guess come out once it is made. */
 function liveTools(step: Step) {
-  return new Set<string>(guessing() ? [] : [...step.tools, ...taskTools]);
+  const predict = guessing();
+  return new Set<string>(predict ? (predict.scene?.tools ?? []) : [...step.tools, ...taskTools]);
 }
 
 const ui: ToolUI = {
@@ -756,6 +763,7 @@ function renderTools(step: Step) {
 
 scene.onChange((c, driven) => {
   const step = lesson.steps[current]!;
+  if (!driven) answerInScene(step, c);
   if (step.answer.kind === "scene" && !solved.has(step.id) && checkAnswer(step.answer, "", scene.state).ok) {
     // A beat to watch what they just did (the wheel spin up, the walker arrive) before the lesson answers.
     window.setTimeout(() => {
@@ -768,6 +776,33 @@ scene.onChange((c, driven) => {
   scene.fadeInk();
   settle(c);
 });
+
+/**
+ * A guess or a choice made in the scene. A click answers at once; a drag (a
+ * sketch, a water level) only lights up the chip it picks, for the learner to
+ * lock in when they are happy with it.
+ */
+function answerInScene(step: Step, c: SceneChange) {
+  const predict = guessing();
+  const choice = step.answer.kind === "choice" && !solved.has(step.id) ? step.answer : null;
+  const read = predict ? predict.scene?.read : choice ? step.pick?.read : undefined;
+  if (!read) return;
+  const option = read(scene.state as never, c as never);
+  const chips = $("chips");
+  for (const chip of chips.querySelectorAll<HTMLElement>("[data-picked]")) delete chip.dataset.picked;
+  if (!option) return;
+  const label = (predict ? predict.options : choice!.options).find((o) => o.id === option)?.label ?? option;
+  const pickDef = predict ? predict.scene : step.pick;
+  if (spec.settles(c) || pickDef?.lockIn) {
+    const chip = chips.querySelector<HTMLElement>(`[data-option="${option}"]`);
+    if (chip && chip.dataset.wrong === undefined) chip.dataset.picked = "";
+    return;
+  }
+  if (choice && chips.querySelector(`[data-option="${option}"][data-wrong]`)) return;
+  learnerSays(label);
+  if (predict) guess(step, option);
+  else pick(step, option);
+}
 
 /** How long a scene answer shows before the step is marked solved. */
 const SCENE_SETTLE_MS = 1200;

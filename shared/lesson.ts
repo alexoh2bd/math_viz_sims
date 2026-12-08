@@ -119,12 +119,34 @@ export type SceneChange = SceneKinds[SceneKind]["change"];
  * A guess is never marked right or wrong; once the step is solved, the reveal
  * for the guess made sits beside the insight.
  */
-export type Prediction = {
+export type Prediction<K extends SceneKind = SceneKind> = {
   /** Shown to the learner. Inline TeX between $...$. */
   prompt: string;
   /** What the voice says over it: a few words. */
   say: string;
   options: { id: string; label: string; reveal: string }[];
+  /** The guess made with the learner's hands in the scene; the chips stay for a guess the scene can't show. */
+  scene?: ScenePick<K>;
+};
+
+/**
+ * Answering a question by doing something in the scene instead of picking a
+ * chip: putting a pin where, sketching a shape, filling a can. The option the
+ * learner's action picks counts as if they had picked its chip.
+ */
+export type ScenePick<K extends SceneKind = SceneKind> = {
+  /** The tools that answer it, live while the question is open. */
+  tools: SceneKinds[K]["tool"][];
+  /** Layers to draw while the question is open; they stay once it is answered. */
+  layers?: SceneKinds[K]["layer"][];
+  /** The step's layers that would get in the way while the question is open; they come back once it is answered. */
+  hide?: SceneKinds[K]["layer"][];
+  /** In the input, while the question is open: how to answer in the scene, in a few words. */
+  how: string;
+  /** The learner tries things before settling: what they do lights up a chip to lock in, instead of answering at once. */
+  lockIn?: boolean;
+  /** The option the learner's change picks, or null if it picks none. */
+  read(s: SceneKinds[K]["state"], c: SceneKinds[K]["change"]): string | null;
 };
 
 // What the voice says is never what the chat shows: the chat explains, the
@@ -137,7 +159,9 @@ export type Step<K extends SceneKind = SceneKind> = {
   prompt: string;
   /** What the voice says over the prompt: a few words. */
   intro: string;
-  predict?: Prediction;
+  predict?: Prediction<K>;
+  /** For a choice: the option picked by what the learner does in the scene, with the step's tools. The chips stay too. */
+  pick?: Omit<ScenePick<K>, "tools">;
   /** What the learner should understand after this step (for the tutor). */
   goal: string;
   /** Ordered from gentle to strong. Never contains the answer outright. */

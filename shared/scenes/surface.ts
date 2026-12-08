@@ -23,9 +23,13 @@ export type SurfaceScene = {
   units?: string;
 };
 
-export const SURFACE_LAYERS = ["terrain", "contours", "sea", "hiker", "east", "north", "heading", "gradient", "plane", "rain"] as const;
+export const SURFACE_LAYERS = ["terrain", "contours", "sea", "hiker", "east", "north", "heading", "gradient", "plane", "rain", "streams", "route"] as const;
 export type SurfaceLayer = (typeof SURFACE_LAYERS)[number];
-export type SurfaceTool = "hiker" | "heading" | "rain";
+/**
+ * hiker: click the map to move the hiker; heading: turn the hiker (drag its arrow, or the slider);
+ * rain: click to drop rain; route: click the map to draw a straight walk from the summit down to the sea that way.
+ */
+export type SurfaceTool = "hiker" | "heading" | "rain" | "route";
 export const SURFACE_TARGETS = ["terrain", "contours", "hiker", "east", "north", "heading", "gradient", "plane"] as const;
 export type SurfaceTarget = (typeof SURFACE_TARGETS)[number];
 export const SURFACE_READOUTS = ["elevation", "east", "north", "heading", "gradient"] as const;
@@ -38,12 +42,15 @@ export type SurfaceState = {
   heading: number;
   /** Raindrops released so far. */
   drops: number;
+  /** The last walk drawn from the summit: its heading in degrees and how far it goes before it reaches the sea. */
+  route?: { degrees: number; length: number };
 };
 
 export type SurfaceChange =
   | { kind: "move"; x: number; y: number; z: number }
   | { kind: "heading"; degrees: number; slope: number }
-  | { kind: "rain"; x: number; y: number; toX: number; toY: number; crossings: number };
+  | { kind: "rain"; x: number; y: number; toX: number; toY: number; crossings: number }
+  | { kind: "route"; degrees: number; length: number; drop: number };
 
 export type SurfaceAction =
   | { type: "setPoint"; x: number; y: number }
@@ -233,10 +240,39 @@ export const surfaceSpec: KindSpec<"surface"> = {
         return `Turned the heading to ${Math.round(c.degrees)}°; the slope ahead is ${fixed(c.slope, 2)}`;
       case "rain":
         return `Dropped rain at (${fixed(c.x, 2)}, ${fixed(c.y, 2)}); it ran to (${fixed(c.toX, 2)}, ${fixed(c.toY, 2)}), crossing ${c.crossings} contour${c.crossings === 1 ? "" : "s"}`;
+      case "route":
+        return `Drew a straight walk from the summit at heading ${Math.round(c.degrees)}°: it drops ${fixed(c.drop, 2)} over ${fixed(c.length, 2)} to the sea`;
     }
   },
   settles: (c) => c.kind === "heading",
 };
+
+/** The highest point on the map, by a coarse search then a finer one around it. */
+export function summit(s: SurfaceScene): { x: number; y: number; z: number } {
+  let best = { x: 0, y: 0, z: -Infinity };
+  const [x0, x1] = s.domain.x, [y0, y1] = s.domain.y;
+  for (let i = 0; i <= 60; i++) for (let j = 0; j <= 60; j++) {
+    const x = x0 + ((x1 - x0) * i) / 60, y = y0 + ((y1 - y0) * j) / 60, z = s.f(x, y);
+    if (z > best.z) best = { x, y, z };
+  }
+  return best;
+}
+
+/** A straight walk from (x, y) at a heading until the ground meets the sea (or the map ends): its points, length and drop. */
+export function straightWalk(s: SurfaceScene, x: number, y: number, degrees: number, step = 0.01): { path: [number, number][]; length: number; drop: number } {
+  const t = (degrees * Math.PI) / 180, ux = Math.cos(t), uy = Math.sin(t);
+  const path: [number, number][] = [[x, y]];
+  let d = 0;
+  while (d < 20) {
+    d += step;
+    const px = x + ux * d, py = y + uy * d;
+    if (!inDomain(s, px, py)) break;
+    path.push([px, py]);
+    if (s.sea && s.f(px, py) <= 0) break;
+  }
+  const [ex, ey] = path.at(-1)!;
+  return { path, length: Math.hypot(ex - x, ey - y), drop: s.f(x, y) - s.f(ex, ey) };
+}
 
 /** For a lesson's scene check: the heading is within `tol` degrees of `target`. */
 export const headingNear = (s: SurfaceState, target: number, tol: number) => angleBetween(s.heading, target) <= tol;

@@ -1,5 +1,5 @@
 import type { LessonOfKind } from "../lesson.ts";
-import { walkedOnce } from "../scenes/field.ts";
+import { sketchShape, walkedOnce } from "../scenes/field.ts";
 
 export const cubicSwirl: LessonOfKind<"field"> = {
   id: "cubic-swirl",
@@ -45,8 +45,14 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       title: "Where does it spin?",
       predict: {
         prompt:
-          "This field swirls around the centre. Imagine dropping tiny paddle wheels into it: each one turns as hard as the field twists right there. Where would they spin fastest?",
+          "This field swirls around the centre: watch the dust it carries. Imagine dropping tiny paddle wheels into it: each one turns as hard as the field twists right there. Tap the plane where you think a wheel would spin fastest.",
         say: "Quick guess first.",
+        scene: {
+          tools: ["pin"],
+          layers: ["pin"],
+          how: "Tap the plane, or pick one",
+          read: (s, c) => (c.kind === "pin" ? (Math.hypot(c.x, c.y) < 0.5 * s.radius ? "centre" : "edge") : null),
+        },
         options: [
           { id: "centre", label: "Near the centre", reveal: "You guessed the centre, but it's the other way round: the middle barely turns." },
           { id: "edge", label: "Near the edge", reveal: "You called it: fastest out at the edge." },
@@ -67,7 +73,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       explain:
         "A paddle wheel turns when the flow pushes harder on one side of it than the other. If the flow along the top of the wheel is slower than along the bottom, the wheel turns.\n\n" +
         "So the spin depends on how the field changes from point to point, not on how fast it is. A fast but uniform current carries a wheel along without turning it.",
-      layers: ["arrows", "region", "boundary", "wheels"],
+      layers: ["arrows", "flow", "region", "boundary", "wheels"],
       tools: ["probe"],
       labels: { boundary: "$C$", arrows: "$\\mathbf F = (-y^3,\\ x^3)$" },
       onEnter: [{ type: "camera", view: "default" }],
@@ -83,10 +89,18 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       id: "curl",
       title: "Measure the twist",
       predict: {
-        prompt: "The wheels spin faster further out. If we drew the twist as a height above each point of the disk, what shape would it make?",
-        say: "Picture it before we compute it.",
+        prompt:
+          "The wheels spin faster further out. If we drew the twist as a height above each point of the disk, what shape would it make? Drag the three coral handles to sketch it: the height at the centre, halfway out, and at $C$.",
+        say: "Sketch it before we compute it.",
+        scene: {
+          tools: ["sketch"],
+          layers: ["sketch"],
+          how: "Drag the handles to sketch it",
+          // The twist at C is 3, so that is the scale a sketch is read against.
+          read: (_s, c) => (c.kind === "sketch" ? sketchShape(c.heights, 3) : null),
+        },
         options: [
-          { id: "flat", label: "Flat", reveal: "Not flat: the twist grows outward, so the surface climbs." },
+          { id: "flat", label: "Flat", reveal: "Not flat: the twist grows outward, so the surface climbs. Compare your sketch with the real surface." },
           { id: "cone", label: "A cone", reveal: "Close: it climbs outward like a cone, but it curves, because the curl grows like $r^2$, not $r$." },
           { id: "bowl", label: "A bowl", reveal: "You called it: a bowl." },
           { id: "dome", label: "A dome", reveal: "Upside down: the twist is smallest in the middle, so it's a bowl, not a dome." },
@@ -132,8 +146,15 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       title: "Turn it into a volume",
       predict: {
         prompt:
-          "Here's the trick of Green's theorem: the circulation around $C$ equals the volume under this bowl. Before working it out, roughly how big is that volume?",
+          "Here's the trick of Green's theorem: the circulation around $C$ equals the volume under this bowl. Before working it out, roughly how big is that volume? Drag the blue level to fill the can with about as much as the bowl holds.",
         say: "Ballpark it first.",
+        scene: {
+          tools: ["can"],
+          layers: ["can"],
+          hide: ["rings"],
+          how: "Drag the water level",
+          read: (_s, c) => (c.kind === "can" ? (c.volume < 2 ? "under2" : c.volume < 4 ? "2to4" : c.volume < 6 ? "4to6" : "over6") : null),
+        },
         options: [
           { id: "under2", label: "Under 2", reveal: "Bigger than that: the bowl is 3 tall at the rim, and most of the disk lies out near the rim." },
           { id: "2to4", label: "2 to 4", reveal: "A little low: more of the disk lies near the tall rim than near the flat middle." },
@@ -150,7 +171,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
         "So one ring's volume is $3r^2 \\cdot 2\\pi r\\,dr$. Add the rings from $r = 0$ to $r = 1$.",
         "That is $\\int_0^1 6\\pi r^3\\,dr$.",
       ],
-      insight: "Volume $= \\int_0^1 3r^2 \\cdot 2\\pi r\\,dr = \\tfrac{3\\pi}{2} \\approx 4.712$.",
+      insight: "Volume $= \\int_0^1 3r^2 \\cdot 2\\pi r\\,dr = \\tfrac{3\\pi}{2} \\approx 4.712$. Poured into the can, it stands at $1.5$: exactly half the bowl's height at the rim.",
       say: "That's the circulation.",
       result: "Volume under the bowl $= \\tfrac{3\\pi}{2} \\approx 4.712$.",
       explain:
@@ -171,7 +192,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
           { value: 3 * Math.PI, feedback: "Close. Check the power: integrating $r^3$ gives $r^4/4$.", mistake: "Power-rule slip integrating $r^3$", say: "Close. Check the power." },
         ],
       },
-      onSolved: [{ type: "readout", name: "volume", on: true }],
+      onSolved: [{ type: "readout", name: "volume", on: true }, { type: "pour" }],
     },
     {
       id: "walk",
@@ -184,7 +205,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       insight: "The walk gives 4.712 too. Green's theorem turned a hard line integral into an easy volume.",
       say: "Same number.",
       result: "Walking round $C$ gives $\\oint_C \\mathbf F \\cdot d\\mathbf r = \\tfrac{3\\pi}{2}$ too.",
-      layers: ["arrows", "region", "boundary", "solid", "walker"],
+      layers: ["arrows", "flow", "region", "boundary", "solid", "walker"],
       tools: ["walk"],
       labels: { boundary: "$C$" },
       onEnter: [

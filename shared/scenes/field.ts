@@ -26,7 +26,7 @@ export type FieldScene = {
 };
 
 /** Things that can be drawn in the scene and switched on or off. */
-export const FIELD_LAYERS = ["arrows", "region", "boundary", "wheels", "solid", "rings", "walker"] as const;
+export const FIELD_LAYERS = ["arrows", "flow", "region", "boundary", "wheels", "solid", "rings", "walker", "pin", "sketch", "can"] as const;
 export type FieldLayer = (typeof FIELD_LAYERS)[number];
 
 /**
@@ -36,8 +36,12 @@ export type FieldLayer = (typeof FIELD_LAYERS)[number];
  * - radius: drag the knob on C to resize it (and the Radius slider);
  * - rings: the Rings slider;
  * - walk: drag the walker along C, or press Walk round C. Dragging it all the way round is a lap too.
+ * For guesses made in the scene:
+ * - pin: click the plane to put a pin there ("here");
+ * - sketch: drag three handles up and down to sketch a height over the disk, at the centre, halfway out and at C;
+ * - can: drag the water level in a can standing on the disk.
  */
-export type FieldTool = "probe" | "radius" | "rings" | "walk";
+export type FieldTool = "probe" | "radius" | "rings" | "walk" | "pin" | "sketch" | "can";
 
 /** What a highlight makes pulse. */
 export const FIELD_TARGETS = ["region", "boundary", "solid", "rim", "arrows"] as const;
@@ -81,13 +85,21 @@ export type FieldAction =
   | { type: "label"; on: Labelled; text: string }
   /** Glides the radius of C to a value. */
   | { type: "setRadius"; value: number }
-  | { type: "mark"; mark: Mark };
+  | { type: "mark"; mark: Mark }
+  /** Pours the volume under the curl surface into the can: its level glides to the height that holds the same volume. */
+  | { type: "pour" };
 
 export type FieldState = {
   radius: number;
   probes: { x: number; y: number; curl: number }[];
   rings: number;
   walk: { progress: number; laps: number };
+  /** Where the learner's pin is, once they have put one. */
+  pin?: { x: number; y: number };
+  /** The learner's sketch of a height over the disk, in curl units: at the centre, halfway out, and at C. */
+  sketch?: [number, number, number];
+  /** The water level in the can, in curl units, and the volume it holds. */
+  can?: { level: number; volume: number };
 };
 
 export type FieldChange =
@@ -98,7 +110,10 @@ export type FieldChange =
   | { kind: "walk_start" }
   /** The walker dragged along C: `progress` of a lap from the start, having collected `total`. */
   | { kind: "walk_to"; progress: number; total: number }
-  | { kind: "walk_done"; circulation: number };
+  | { kind: "walk_done"; circulation: number }
+  | { kind: "pin"; x: number; y: number }
+  | { kind: "sketch"; heights: [number, number, number] }
+  | { kind: "can"; level: number; volume: number };
 
 export type FieldKind = {
   layer: FieldLayer;
@@ -175,9 +190,26 @@ export function describeFieldChange(change: SceneChange): string | null {
       return `Dragged the walker ${Math.round(c.progress * 360)}° round C from the start; running total ${fixed(c.total, 3)}`;
     case "walk_done":
       return `Walked once round C; the total is ${fixed(c.circulation, 3)}`;
+    case "pin":
+      return `Put a pin at ${at(c.x, c.y)}, ${fixed(Math.hypot(c.x, c.y), 2)} from the centre`;
+    case "sketch":
+      return `Sketched the height as ${c.heights.map((h) => fixed(h, 2)).join(", ")} at the centre, halfway out and at C`;
+    case "can":
+      return `Filled the can to height ${fixed(c.level, 2)}, a volume of ${fixed(c.volume, 2)}`;
     default:
       return null;
   }
+}
+
+/**
+ * The shape a sketch makes, from its heights at the centre, halfway out and at the rim:
+ * flat, a bowl (curving up), a cone (straight up), or a dome (highest in the middle).
+ */
+export function sketchShape([a, b, c]: [number, number, number], scale: number): "flat" | "bowl" | "cone" | "dome" {
+  const tol = 0.08 * scale;
+  if (Math.max(a, b, c) - Math.min(a, b, c) < tol) return "flat";
+  if (a > c + tol || (b > a + tol && b > c + tol)) return "dome";
+  return b < (a + c) / 2 - tol / 2 ? "bowl" : "cone";
 }
 
 const MAX_LABEL = 40;
@@ -275,7 +307,7 @@ export const fieldSpec: KindSpec<"field"> = {
     tool: (kind) => TASK_TOOL[kind as keyof typeof TASK_TOOL],
     layers: (kind) => TASK_LAYERS[kind] ?? [],
   },
-  settles: (c) => c.kind === "radius" || c.kind === "rings",
+  settles: (c) => c.kind === "radius" || c.kind === "rings" || c.kind === "sketch" || c.kind === "can",
 };
 
 /** A scene check: done once the walker has been all the way round. */

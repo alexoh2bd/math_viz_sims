@@ -16,6 +16,7 @@ import {
   type Labels,
   type Mark,
 } from "../../../shared/scenes/field.ts";
+import { Particles } from "./particles.ts";
 import { setTex } from "../tex.ts";
 import { arrowHead, BaseScene, C as BASE, type LessonScene, matte, TINT, type ToolUI, V } from "./base.ts";
 
@@ -36,6 +37,8 @@ const C = {
   pen: BASE.pen,
   paper: BASE.paper,
   axis: BASE.axis,
+  water: BASE.water,
+  sketch: BASE.posInk,
 };
 
 const VIEWS: Record<View, { az: number; el: number; dist: number }> = {
@@ -71,6 +74,12 @@ const BREATHE_SECONDS = 2.2;
 /** How long after a mark is drawn the tutor keeps looking at it. */
 const LOOK_SECONDS = 2.5;
 
+/** How long a surface takes to rise when it first appears, and how far apart rings start rising. */
+const RISE_SECONDS = 1.1;
+const RING_STAGGER = 0.07;
+/** Where the sketch's handles and the can's level handle sit: along the same side as the radius knob. */
+const HANDLE_ANGLE = KNOB_ANGLE;
+
 const easeOut = (t: number) => 1 - (1 - t) ** 3;
 const easeInOut = (t: number) => (t < 0.5 ? 4 * t ** 3 : 1 - (-2 * t + 2) ** 3 / 2);
 const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
@@ -95,7 +104,7 @@ const LABELLED_THING: Record<Labelled, string> = { boundary: "the curve C", regi
 type Tag = { text: string; el: HTMLElement; obj: CSS2DObject };
 
 /** Something the learner can drag in the scene. */
-type Grab = { kind: "radius" } | { kind: "walker" } | { kind: "wheel"; index: number };
+type Grab = { kind: "radius" } | { kind: "walker" } | { kind: "wheel"; index: number } | { kind: "sketch"; index: number } | { kind: "can" };
 
 /**
  * One mark of the tutor's ink. It waits for its turn (marks draw one after
@@ -136,6 +145,7 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
   private cum: Float64Array = new Float64Array(1);
   private fmax = 1;
   private probeTool = false;
+  private pinTool = false;
   private probesOn = true;
   /** Each paddle wheel, with its spin written under it. */
   private wheels: { obj: THREE.Object3D; omega: number; tag: CSS2DObject }[] = [];
@@ -163,6 +173,30 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
   private readonly tags = new Map<Labelled, Tag>();
   /** Where the curl surface stands furthest from the floor, for its name tag. */
   private peak = { x: 0, y: 0, z: 0 };
+
+  /** Dust carried by the field. */
+  private readonly flow: Particles;
+  /** The learner's pin, and when it landed. */
+  private readonly pin = new THREE.Group();
+  private pinSince = -Infinity;
+  /** The learner's sketch of a height over the disk (curl units at the centre, halfway out and at C), and its handles. */
+  private sketchH: [number, number, number] = [0, 0, 0];
+  private readonly sketchKnobs: THREE.Mesh[] = [];
+  /** The can's water level in curl units, gliding when poured; its handle and tag. */
+  private canLevel = 0;
+  private pour: { from: number; to: number; t: number } | null = null;
+  private readonly canKnob: THREE.Mesh;
+  private readonly canTag = document.createElement("div");
+  /** The tallest the curl stands over the disk, for sketch and can ranges. */
+  private diskMax = 1;
+  /** How far each surface has risen since it appeared, 0 to 1 (rings in seconds, for their stagger). */
+  private rise = { solid: 1, rings: 99 };
+  private readonly shown = new Set<string>();
+  /** The push of the field on the walker, and the stretch of C walked so far. */
+  private readonly push: THREE.Group;
+  private readonly pushMat = { with: new THREE.MeshBasicMaterial({ color: C.pos }), against: new THREE.MeshBasicMaterial({ color: C.neg }) };
+  private readonly walkTrail = new THREE.Group();
+  private trailAt = -1;
 
   private inks: Ink[] = [];
   /** When the ink being drawn now will be finished, so the next mark waits its turn. */
@@ -202,8 +236,24 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     this.knobHalo = this.halo(C.ink);
     this.buildKnob();
 
+    const E = this.lesson.extent;
+    this.flow = new Particles((x, y) => [this.lesson.field.P(x, y), this.lesson.field.Q(x, y)], { extent: E - 0.1, y: 0.016 });
+    this.groups.flow.add(this.flow.mesh);
+    this.groups.pin.add(this.pin);
+    this.push = BaseScene.arrow(new THREE.Vector3(), new THREE.Vector3(0, 1, 0), this.pushMat.with, 0.022);
+    this.groups.walker.add(this.push, this.walkTrail);
+    this.canKnob = this.knobBall(0x3d6fb0);
+    this.canTag.className = "name-tag handle-tag";
+    const canTag = new CSS2DObject(this.canTag);
+    canTag.center.set(-0.2, 0.5);
+    this.canKnob.add(canTag);
+    for (let i = 0; i < 3; i++) this.sketchKnobs.push(this.knobBall(C.sketch));
+
     this.buildGround();
     this.rebuildForRadius();
+    this.sketchH = [0.35 * this.diskMax, 0.35 * this.diskMax, 0.35 * this.diskMax];
+    this.buildSketch();
+    this.buildCan();
     this.listenForPointer();
     this.start();
   }
@@ -212,8 +262,9 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
 
   setTools(tools: ReadonlySet<string>) {
     this.probeTool = tools.has("probe");
+    this.pinTool = tools.has("pin");
     this.probesOn = true;
-    this.setPicking(this.probeTool);
+    this.setPicking(this.probeTool || this.pinTool);
     this.setHandles(tools as ReadonlySet<FieldTool>);
   }
 
@@ -244,6 +295,10 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       this.tag(action.on, action.text);
     } else if (action.type === "mark") {
       this.ink(action.mark);
+    } else if (action.type === "pour") {
+      this.visible.add("can");
+      this.applyVisibility();
+      this.pour = { from: this.canLevel, to: this.volume / (Math.PI * this.state.radius ** 2), t: 0 };
     }
   }
 
@@ -358,6 +413,9 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       `the learner can drag: ${handles.join(", ") || "nothing"}`,
       `paddle wheels: ${probes}`,
       `rings: ${s.rings}`,
+      ...(s.pin ? [`the learner's pin: at (${fixed(s.pin.x, 2)}, ${fixed(s.pin.y, 2)}), ${fixed(Math.hypot(s.pin.x, s.pin.y), 2)} from the centre`] : []),
+      ...(s.sketch ? [`the learner's sketch of the height: ${s.sketch.map((h) => fixed(h, 2)).join(", ")} at the centre, halfway out and at C`] : []),
+      ...(this.visible.has("can") ? [`the can: water at height ${fixed(this.canLevel, 2)}, volume ${fixed(Math.PI * s.radius ** 2 * this.canLevel, 2)}`] : []),
       `walker: ${(s.walk.progress * 100).toFixed(0)}% round (running total ${fixed(this.walked, 3)}), ${s.walk.laps} laps done`,
       `your marks on screen: ${this.inks.filter((i) => i.fadeFrom === undefined).map((i) => describeMark(i.mark)).join("; ") || "none"}`,
     ].join("\n");
@@ -435,6 +493,10 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     this.buildSolid();
     this.buildRings();
     this.placeWheels();
+    this.diskMax = Math.max(1e-6, ...Array.from({ length: 24 }, (_, k) => Math.abs(this.curlAt(R * Math.cos((k * Math.PI) / 12), R * Math.sin((k * Math.PI) / 12)))), Math.abs(this.curlAt(0, 0)));
+    if (this.sketchKnobs.length) this.buildSketch();
+    if (this.canKnob) this.buildCan();
+    this.trailAt = -1;
   }
 
   private buildArrows() {
@@ -575,7 +637,9 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       const h = Math.abs(mean) < 0.004 ? 0.004 : mean;
       const profile = [new THREE.Vector2(r0, 0), new THREE.Vector2(r1, 0), new THREE.Vector2(r1, h), new THREE.Vector2(r0, h), new THREE.Vector2(r0, 0)];
       const mat = h < 0 ? (i % 2 ? this.mat.ringNegB : this.mat.ringNegA) : i % 2 ? this.mat.ringB : this.mat.ringA;
-      g.add(new THREE.Mesh(new THREE.LatheGeometry(profile, 64, RING_CUT.start, Math.PI * 2 - RING_CUT.width), mat));
+      const shell = new THREE.Mesh(new THREE.LatheGeometry(profile, 64, RING_CUT.start, Math.PI * 2 - RING_CUT.width), mat);
+      shell.userData.ring = i;
+      g.add(shell);
       // Cap both cut faces so the wedge shows each ring's cross-section: a staircase under the bowl.
       for (const phi of [RING_CUT.start, RING_CUT.start + Math.PI * 2 - RING_CUT.width]) {
         const at = (r: number, y: number) => [r * Math.sin(phi), y, r * Math.cos(phi)];
@@ -583,9 +647,109 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
         cap.setAttribute("position", new THREE.Float32BufferAttribute([...at(r0, 0), ...at(r1, 0), ...at(r1, h), ...at(r0, h)], 3));
         cap.setIndex([0, 1, 2, 0, 2, 3]);
         cap.computeVertexNormals();
-        g.add(new THREE.Mesh(cap, mat));
+        const capMesh = new THREE.Mesh(cap, mat);
+        capMesh.userData.ring = i;
+        g.add(capMesh);
       }
     }
+  }
+
+  /** A ball handle drawn over everything, with a halo, for dragging up and down. */
+  private knobBall(color: number) {
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(0.07, 24, 16), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true }));
+    ball.renderOrder = 16;
+    ball.userData.noGlow = true;
+    const halo = this.halo(color);
+    ball.add(halo);
+    ball.userData.halo = halo;
+    this.groups.handles.add(ball);
+    return ball;
+  }
+
+  /** The height of the learner's sketch at distance r from the centre, in curl units: the parabola through its three handles. */
+  private sketchAt(r: number) {
+    const [a, b, c] = this.sketchH, R = this.state.radius, t = r / R;
+    // Lagrange through t = 0, ½, 1.
+    return a * (2 * t - 1) * (t - 1) + b * 4 * t * (1 - t) + c * t * (2 * t - 1);
+  }
+
+  /** The learner's sketch: a surface of revolution drawn as a light wire cage, with a handle at each of its three heights. */
+  private buildSketch() {
+    const g = this.groups.sketch;
+    BaseScene.clear(g);
+    const R = this.state.radius, hs = this.lesson.heightScale;
+    const at = (r: number, t: number) => V(r * Math.cos(t), r * Math.sin(t), hs * this.sketchAt(r));
+    const lines: THREE.Vector3[] = [];
+    for (let k = 1; k <= 5; k++) {
+      const r = (R * k) / 5;
+      for (let j = 0; j < 72; j++) lines.push(at(r, (2 * Math.PI * j) / 72), at(r, (2 * Math.PI * (j + 1)) / 72));
+    }
+    for (let k = 0; k < 16; k++) {
+      const t = (2 * Math.PI * k) / 16;
+      for (let i = 0; i < 20; i++) lines.push(at((R * i) / 20, t), at((R * (i + 1)) / 20, t));
+    }
+    g.add(this.segments(lines, { color: C.sketch, width: 1.3, opacity: 0.75 }));
+    const fill = new THREE.Mesh(
+      BaseScene.grid((a, b) => at(R * a, 2 * Math.PI * b), 20, 72),
+      new THREE.MeshBasicMaterial({ color: C.pos, transparent: true, opacity: 0.1, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    g.add(fill);
+    // The profile the handles hold, bold, with stems down to the floor so heights read.
+    const prof = Array.from({ length: 41 }, (_, i) => at((R * i) / 40, HANDLE_ANGLE));
+    g.add(this.polyline(prof, { color: C.sketch, width: 2.6 }));
+    const stems: THREE.Vector3[] = [];
+    this.sketchKnobs.forEach((k, i) => {
+      const r = (R * i) / 2, p = at(r, HANDLE_ANGLE);
+      k.position.copy(p);
+      stems.push(V(r * Math.cos(HANDLE_ANGLE), r * Math.sin(HANDLE_ANGLE), 0), p);
+    });
+    g.add(this.segments(stems, { color: C.sketch, width: 1.2, dashed: true, opacity: 0.7 }));
+    this.invalidate();
+  }
+
+  /** A glass can standing on the disk, with water to the learner's level and the volume it holds written beside it. */
+  private buildCan() {
+    const g = this.groups.can;
+    BaseScene.clear(g);
+    const R = this.state.radius + 0.015, hs = this.lesson.heightScale;
+    const top = 1.3 * this.diskMax * hs, h = Math.max(0.002, this.canLevel * hs);
+    const ring = (y: number) => Array.from({ length: 97 }, (_, i) => V(R * Math.cos((2 * Math.PI * i) / 96), R * Math.sin((2 * Math.PI * i) / 96), y));
+    g.add(this.polyline(ring(top), { color: 0x7d9cbc, width: 1.4, opacity: 0.8 }));
+    g.add(this.polyline(ring(0.01), { color: 0x7d9cbc, width: 1.4, opacity: 0.8 }));
+    const glass = new THREE.Mesh(
+      new THREE.CylinderGeometry(R, R, top, 96, 1, true).translate(0, top / 2, 0),
+      new THREE.MeshBasicMaterial({ color: 0xdbe7f2, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    const water = new THREE.Mesh(
+      new THREE.CylinderGeometry(R * 0.995, R * 0.995, h, 96).translate(0, h / 2, 0),
+      matte({ color: C.water, transparent: true, opacity: 0.42, depthWrite: false, roughness: 0.3 }),
+    );
+    water.renderOrder = 3;
+    g.add(glass, water, this.polyline(ring(h), { color: 0x3d6fb0, width: 2.2 }));
+    this.canKnob.position.copy(V(R * Math.cos(HANDLE_ANGLE), R * Math.sin(HANDLE_ANGLE), h));
+    const v = Math.PI * this.state.radius ** 2 * this.canLevel;
+    setTex(this.canTag, `$V = \\pi R^2 h \\approx ${v.toFixed(2)}$`);
+    this.invalidate();
+  }
+
+  /** The learner's pin: a coral map pin that drops onto the plane. */
+  private placePin(x: number, y: number) {
+    BaseScene.clear(this.pin);
+    const R = 0.075, H = 0.34;
+    const mat = matte({ color: C.pos, roughness: 0.5 });
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(R * 0.86, H - R, 24, 1, true).rotateX(Math.PI), mat);
+    cone.position.y = (H - R) / 2;
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(R, 28, 18), mat);
+    bulb.position.y = H - R * 0.55;
+    const body = new THREE.Group();
+    body.add(cone, bulb);
+    this.pin.add(body);
+    this.contactShadow(x, y, 0.12, 0.12, 0.004, 0.3, this.pin);
+    this.pin.position.set(0, 0, 0);
+    body.position.copy(V(x, y, 0));
+    this.pinSince = this.clock;
+    this.state.pin = { x, y };
+    this.invalidate();
   }
 
   private placeWheels() {
@@ -605,6 +769,13 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       back.scale.x = 0.5;
       back.position.x = -0.085;
       w.add(hi, cross, back, new THREE.Mesh(hub, this.mat.wheel));
+      // A soft disc under the wheel, tinted by its spin: coral counter-clockwise, teal clockwise, paler the slower.
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(0.21, 40), new THREE.MeshBasicMaterial({ color: C.neu, transparent: true, opacity: 0.7, depthWrite: false }));
+      disc.rotation.x = -Math.PI / 2;
+      disc.position.y = -0.042;
+      disc.userData.noGlow = true;
+      w.add(disc);
+      w.userData.disc = disc;
       const el = document.createElement("div");
       el.className = "name-tag handle-tag";
       const tag = new CSS2DObject(el);
@@ -622,6 +793,7 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     const onSolid = this.visible.has("solid") && p.x * p.x + p.y * p.y <= this.state.radius ** 2;
     w.obj.position.copy(V(p.x, p.y, (onSolid ? this.height(p.x, p.y) : 0) + 0.05));
     w.omega = spinRate(p.curl);
+    ((w.obj.userData.disc as THREE.Mesh).material as THREE.MeshBasicMaterial).color.copy(this.tint(p.curl));
     w.tag.position.copy(w.obj.position);
     w.tag.element.textContent = `spin ${fixed(p.curl, 2)}`;
   }
@@ -634,6 +806,18 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     this.mat.wall.opacity = ringsOn ? 0.06 : 0.16;
     this.mat.solid.depthWrite = !ringsOn;
     this.mat.solid.needsUpdate = true;
+    // A surface that has just appeared rises out of the plane; rings rise one after another.
+    for (const l of ["solid", "rings"] as const) {
+      if (this.visible.has(l) && !this.shown.has(l)) this.rise[l] = 0;
+    }
+    this.shown.clear();
+    for (const l of this.visible) this.shown.add(l);
+    // With the dust moving, the arrows step back.
+    const dim = this.visible.has("flow");
+    for (const m of [this.mat.arrowIn, this.mat.arrowOut]) {
+      m.transparent = dim;
+      m.opacity = dim ? 0.4 : 1;
+    }
     // Tags, handles and ink are always drawn; what they sit on decides whether each shows.
     for (const g of ["tags", "handles", "ink"] as const) this.groups[g].visible = true;
     this.placeWheels();
@@ -732,6 +916,8 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
   private dragAllowed(g: Grab) {
     if (g.kind === "radius") return this.handlesOn.has("radius");
     if (g.kind === "walker") return this.handlesOn.has("walk") && this.visible.has("walker");
+    if (g.kind === "sketch") return this.handlesOn.has("sketch") && this.visible.has("sketch");
+    if (g.kind === "can") return this.handlesOn.has("can") && this.visible.has("can");
     return this.handlesOn.has("probe") && this.visible.has("wheels") && g.index < this.state.probes.length;
   }
 
@@ -742,6 +928,8 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       [{ kind: "radius" }, this.knob],
       [{ kind: "walker" }, this.walker],
       ...this.wheels.map((w, index): [Grab, THREE.Object3D] => [{ kind: "wheel", index }, w.obj]),
+      ...this.sketchKnobs.map((k, index): [Grab, THREE.Object3D] => [{ kind: "sketch", index }, k]),
+      [{ kind: "can" }, this.canKnob],
     ];
     let best: Grab | null = null;
     let bestD = reach;
@@ -765,11 +953,12 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
   }
 
   private startDrag(g: Grab) {
-    const height = g.kind === "radius" ? 0 : g.kind === "walker" ? this.walker.position.y : this.wheels[g.index]!.obj.position.y;
+    const height = g.kind === "walker" ? this.walker.position.y : g.kind === "wheel" ? this.wheels[g.index]!.obj.position.y : 0;
     const at = g.kind === "wheel" ? this.state.probes[g.index]! : { x: 0, y: 0 };
     this.drag = { ...g, angle: 0, height, from: [at.x, at.y], moved: false };
     this.controls.enabled = false;
     if (g.kind === "radius") this.dragFit = this.fit();
+    if (g.kind === "can") this.pour = null;
     if (g.kind === "walker") {
       // Taking hold of the walker stops its walk; from the finish it sets off on a new lap.
       this.walking = false;
@@ -806,11 +995,42 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       }
       this.walked = this.cum[Math.min(n, Math.floor(w.progress * n))]!;
       this.emit({ kind: "walk_to", progress: w.progress, total: this.walked });
-    } else {
+    } else if (d.kind === "wheel") {
       const E = this.lesson.extent;
       const x = Math.max(-E, Math.min(E, at.x)), y = Math.max(-E, Math.min(E, at.y));
       this.state.probes[d.index] = { x, y, curl: this.curlAt(x, y) };
       this.poseWheel(d.index);
+    }
+  }
+
+  /** The height (three.js y) a pointer points at on the upright plane through `anchor` that faces the camera. */
+  private lift(e: PointerEvent, anchor: THREE.Vector3): number | null {
+    const r = this.canvas.getBoundingClientRect();
+    const ray = new THREE.Raycaster();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
+    const n = this.camera.position.clone().sub(anchor).setY(0);
+    if (n.lengthSq() < 1e-9) return null;
+    const hit = ray.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n.normalize(), anchor), new THREE.Vector3());
+    return hit ? hit.y : null;
+  }
+
+  /** A handle that moves up and down: a sketch's height, or the can's water level. */
+  private moveLift(h: number) {
+    const d = this.drag!;
+    d.moved = true;
+    const hs = this.lesson.heightScale, top = 1.3 * this.diskMax;
+    const v = Math.min(top, Math.max(-0.5 * this.diskMax, h / hs));
+    if (d.kind === "sketch") {
+      this.sketchH[d.index] = v;
+      this.buildSketch();
+      this.state.sketch = [...this.sketchH];
+      this.emit({ kind: "sketch", heights: [...this.sketchH] });
+    } else {
+      this.canLevel = Math.max(0, v);
+      this.buildCan();
+      const volume = Math.PI * this.state.radius ** 2 * this.canLevel;
+      this.state.can = { level: this.canLevel, volume };
+      this.emit({ kind: "can", level: this.canLevel, volume });
     }
   }
 
@@ -852,6 +1072,12 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     );
     canvas.addEventListener("pointermove", (e) => {
       if (this.drag) {
+        if (this.drag.kind === "sketch" || this.drag.kind === "can") {
+          const anchor = this.drag.kind === "can" ? this.canKnob : this.sketchKnobs[this.drag.index]!;
+          const h = this.lift(e, anchor.position);
+          if (h !== null) this.moveLift(h);
+          return;
+        }
         const at = this.onPlane(e, this.drag.height);
         if (at) this.moveDrag(at);
         return;
@@ -869,10 +1095,18 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
         down = null;
         return;
       }
-      if (e.type !== "pointerup" || !this.probeTool || !this.probesOn || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
+      if (e.type !== "pointerup" || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5) return;
       const at = this.onPlane(e, 0);
       const E = this.lesson.extent;
       if (!at || Math.abs(at.x) > E || Math.abs(at.y) > E) return;
+      if (this.pinTool) {
+        this.visible.add("pin");
+        this.applyVisibility();
+        this.placePin(at.x, at.y);
+        this.emit({ kind: "pin", x: at.x, y: at.y });
+        return;
+      }
+      if (!this.probeTool || !this.probesOn) return;
       const probe = { x: at.x, y: at.y, curl: this.curlAt(at.x, at.y) };
       this.state.probes.push(probe);
       if (this.state.probes.length > MAX_PROBES) this.state.probes.shift();
@@ -903,6 +1137,8 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       setTex(this.knobTag, `$R = ${value}$`);
     }
     this.walkerHalo.visible = this.handlesOn.has("walk");
+    for (const k of this.sketchKnobs) k.visible = this.handlesOn.has("sketch") && this.visible.has("sketch");
+    this.canKnob.visible = this.handlesOn.has("can") && this.visible.has("can");
 
     let breathing = false;
     const breath = (tool: FieldTool) => {
@@ -912,7 +1148,11 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       return Math.sin((Math.PI * t) / (BREATHE_SECONDS / 2)) ** 2;
     };
     const held = (kind: Grab["kind"]) => this.drag?.kind === kind || (!this.drag && this.hover?.kind === kind);
-    for (const [halo, tool, kind] of [[this.knobHalo, "radius", "radius"], [this.walkerHalo, "walk", "walker"]] as const) {
+    const lifts: [THREE.Mesh, FieldTool, Grab["kind"]][] = [
+      ...this.sketchKnobs.map((k): [THREE.Mesh, FieldTool, Grab["kind"]] => [k.userData.halo as THREE.Mesh, "sketch", "sketch"]),
+      [this.canKnob.userData.halo as THREE.Mesh, "can", "can"],
+    ];
+    for (const [halo, tool, kind] of [[this.knobHalo, "radius", "radius"], [this.walkerHalo, "walk", "walker"], ...lifts] as const) {
       const b = breath(tool);
       const on = held(kind) ? 1 : 0;
       halo.scale.setScalar(1 + 0.45 * b + 0.25 * on);
@@ -1187,6 +1427,43 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
 
   // ---------- per frame ----------
 
+  /**
+   * The field's push on the walker: an arrow coral where it pushes the walker
+   * along, teal where it holds them back, and the stretch of C walked so far.
+   */
+  private posePush(t: number, i: number, n: number) {
+    const R = this.state.radius;
+    const x = R * Math.cos(t), y = R * Math.sin(t);
+    const F = new THREE.Vector2(this.lesson.field.P(x, y), this.lesson.field.Q(x, y));
+    const m = F.length();
+    const along = -F.x * Math.sin(t) + F.y * Math.cos(t);
+    const show = this.state.walk.progress > 0 && m > 1e-6;
+    this.push.visible = show;
+    if (show) {
+      const L = 0.3 + 0.6 * Math.cbrt(m / this.fmax);
+      this.push.position.copy(V(x, y, 0.04));
+      this.push.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), V(F.x / m, F.y / m).normalize());
+      this.push.scale.setScalar(L);
+      const mat = along >= 0 ? this.pushMat.with : this.pushMat.against;
+      this.push.traverse((o) => {
+        if (o instanceof THREE.Mesh) o.material = mat;
+      });
+    }
+    // The trail behind the walker, rebuilt every few steps rather than every frame.
+    const step = Math.max(1, Math.floor(n / 120));
+    const at = this.state.walk.progress > 0 ? Math.floor(i / step) : -1;
+    if (at === this.trailAt) return;
+    this.trailAt = at;
+    BaseScene.clear(this.walkTrail);
+    if (at < 1) return;
+    const pts: THREE.Vector3[] = [];
+    for (let k = 0; k <= at; k++) {
+      const a = (2 * Math.PI * Math.min(i, k * step)) / n;
+      pts.push(V(R * Math.cos(a), R * Math.sin(a), 0.03));
+    }
+    this.walkTrail.add(this.polyline(pts, { color: C.walk, width: 4 }));
+  }
+
   /** Where to look and how far back to stand so the curl solid at the current radius fits. */
   private fit() {
     const size = (R: number) => Math.max(1.3 * R, this.height(R, 0));
@@ -1211,6 +1488,39 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     this.clock += dt;
     let moving = this.walking || this.glide !== null;
     for (const w of this.wheels) w.obj.rotation.y += w.omega * dt;
+    if (this.groups.flow.visible) {
+      this.flow.update(dt);
+      moving = true;
+    }
+    const sincePin = this.clock - this.pinSince;
+    if (sincePin < 0.6) {
+      // Drops in and settles, like a pin pushed into a map.
+      const body = this.pin.children[0];
+      if (body) body.position.y = 0.6 * (1 - easeOut(clamp01(sincePin / 0.45))) ** 2;
+      moving = true;
+    }
+    if (this.pour) {
+      const p = this.pour;
+      p.t = Math.min(1, p.t + dt / 1.6);
+      this.canLevel = p.from + (p.to - p.from) * easeInOut(p.t);
+      this.buildCan();
+      if (p.t >= 1) this.pour = null;
+      moving = true;
+    }
+    if (this.rise.solid < 1) {
+      this.rise.solid = Math.min(1, this.rise.solid + dt / RISE_SECONDS);
+      moving = true;
+    }
+    this.groups.solid.scale.y = Math.max(1e-3, easeOut(this.rise.solid));
+    const ringsEnd = RING_STAGGER * this.state.rings + 0.6;
+    if (this.rise.rings < ringsEnd) {
+      this.rise.rings += dt;
+      for (const m of this.groups.rings.children) {
+        const k = easeOut(clamp01((this.rise.rings - RING_STAGGER * (m.userData.ring as number)) / 0.6));
+        m.scale.y = Math.max(1e-3, k);
+      }
+      moving = true;
+    }
 
     if (this.glide) {
       const g = this.glide;
@@ -1236,6 +1546,7 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     if (this.walking) this.walked = this.cum[i]!;
     const t = (2 * Math.PI * i) / n;
     this.walker.position.copy(V(R * Math.cos(t), R * Math.sin(t), 0.1));
+    this.posePush(t, i, n);
 
     const hi = new THREE.Color(C.pen);
     const rim = Math.max(glow.get("boundary") ?? 0, glow.get("rim") ?? 0);
