@@ -18,7 +18,7 @@ import {
 } from "../../../shared/scenes/field.ts";
 import { Particles } from "./particles.ts";
 import { setTex } from "../tex.ts";
-import { arrowHead, BaseScene, C as BASE, type LessonScene, matte, smoothstep, TINT, type ToolUI, V, waterMaterial } from "./base.ts";
+import { arrowHead, BaseScene, C as BASE, type LessonScene, matte, smoothstep, TINT, type ToolUI, V } from "./base.ts";
 
 const C = {
   arrowIn: 0x4a4843,
@@ -206,11 +206,38 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
 
   /** The real place at the World end of the dial: a pond, leaves riding the current, a rope of buoys along C, a duck. */
   private readonly pond = new THREE.Group();
-  private readonly water = waterMaterial(0x3f8fb5, { fade: [0, 0], opacity: 0 });
+  /** Pond water: deep teal in the middle shading to clear shallows at the bank, with ripples and glints moving over it. */
+  private readonly water = new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: { uTime: { value: 0 }, uOpacity: { value: 0 }, uR: { value: 1 } },
+    vertexShader: "varying vec2 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }",
+    fragmentShader: `
+      uniform float uTime; uniform float uOpacity; uniform float uR; varying vec2 vW;
+      void main() {
+        float r = length(vW) / uR;
+        vec3 deep = vec3(0.04, 0.24, 0.33), mid = vec3(0.12, 0.45, 0.53), shallow = vec3(0.5, 0.7, 0.62);
+        vec3 col = mix(deep, mid, smoothstep(0.0, 0.7, r));
+        col = mix(col, shallow, smoothstep(0.78, 0.99, r));
+        // Light dancing on the bottom near the bank, and sky glints on the ripples everywhere.
+        float c = sin(vW.x * 11.0 + uTime * 1.1 + sin(vW.y * 7.0 + uTime)) * sin(vW.y * 10.0 - uTime * 0.9 + sin(vW.x * 6.0));
+        col += vec3(0.10, 0.12, 0.08) * smoothstep(0.55, 0.95, c) * smoothstep(0.6, 0.95, r);
+        float w = sin(vW.x * 5.0 + uTime * 0.9) * sin(vW.y * 6.5 - uTime * 0.7) + 0.6 * sin((vW.x + vW.y) * 9.0 + uTime * 1.3);
+        float glint = smoothstep(1.1, 1.5, w);
+        col = mix(col, vec3(0.93, 0.97, 1.0), 0.06 + 0.45 * glint);
+        float edge = 1.0 - smoothstep(0.985, 1.0, r);
+        gl_FragColor = vec4(col, uOpacity * mix(0.97, 0.8, smoothstep(0.75, 1.0, r)) * edge);
+        #include <colorspace_fragment>
+      }`,
+  });
+  private readonly bankMat = matte({ vertexColors: true, roughness: 1, transparent: true, opacity: 0 });
+  private readonly grown = new THREE.Group();
+  private pads: THREE.InstancedMesh | null = null;
+  private padState: Float32Array = new Float32Array(0);
   private readonly buoys: THREE.Mesh[] = [];
   private readonly duck = new THREE.Group();
   private leaves: THREE.InstancedMesh | null = null;
-  private leafState = new Float32Array(0);
+  private leafState: Float32Array = new Float32Array(0);
   private readonly mathColours = { slow: new THREE.Color(0xaab6c8), fast: new THREE.Color(0x1f3354) };
   private readonly mat = {
     arrowIn: new THREE.MeshBasicMaterial({ color: C.arrowIn, side: THREE.DoubleSide }),
@@ -263,6 +290,8 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     this.buildSketch();
     this.buildCan();
     this.buildPond();
+    this.enableShadows(this.lesson.extent * 1.3);
+    this.duck.traverse((o) => (o.castShadow = true));
     this.listenForPointer();
     this.startWorld(this.lesson.world?.start ?? 0);
     this.start();
@@ -593,6 +622,7 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       b.position.copy(V(R * Math.cos(t), R * Math.sin(t), 0.03));
       b.scale.set(1, 0.75, 1);
       b.userData = { t, noGlow: true };
+      b.castShadow = true;
       this.buoys.push(b);
       g.add(b);
     }
@@ -620,21 +650,71 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
   /** The pond: water out to the edge, a sandy shore round it, leaves on the current, and the duck that walks C. */
   private buildPond() {
     const E = this.lesson.extent;
-    const water = new THREE.Mesh(new THREE.CircleGeometry(E * 1.05, 96), this.water);
+    const W = E * 1.02;
+    const water = new THREE.Mesh(new THREE.CircleGeometry(W, 128), this.water);
     water.rotation.x = -Math.PI / 2;
     water.position.y = 0.002;
     water.renderOrder = -1;
     water.userData.noGlow = true;
-    this.water.uniforms.uFade!.value.set(E * 0.9, E * 1.05);
-    const shore = new THREE.Mesh(
-      new THREE.RingGeometry(E * 0.98, E * 1.12, 96),
-      new THREE.MeshBasicMaterial({ color: 0xd9c9a0, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }),
-    );
-    shore.rotation.x = -Math.PI / 2;
-    shore.position.y = 0.001;
-    shore.userData.noGlow = true;
-    this.pond.add(water, shore);
-    this.pond.userData.shore = shore;
+    this.water.uniforms.uR!.value = W;
+    // The bank: wet sand at the waterline rising to grass, uneven the way a real shore is.
+    const na = 160, nr = 6, B = E * 1.2;
+    const bank = BaseScene.grid((a, b) => {
+      const th = 2 * Math.PI * a, wob = 0.05 * Math.sin(th * 5) + 0.035 * Math.sin(th * 11 + 1);
+      const r = W * 0.97 + (B - W * 0.97) * b + wob * b;
+      return V(r * Math.cos(th), r * Math.sin(th), -0.02 + 0.16 * Math.pow(b, 0.7) + 0.02 * Math.sin(th * 7) * b);
+    }, na, nr, (a, b) => {
+      const th = 2 * Math.PI * a, n = 0.5 + 0.5 * Math.sin(th * 13) * Math.sin(th * 3 + 2);
+      const c = new THREE.Color(0xb9a77c).lerp(new THREE.Color(0xdccb9b), smoothstep(0, 0.25, b));
+      return c.lerp(new THREE.Color(0x7fa451).lerp(new THREE.Color(0x5f8a3e), n), smoothstep(0.3, 0.6, b + 0.1 * n));
+    });
+    const bankMesh = new THREE.Mesh(bank, this.bankMat);
+    bankMesh.receiveShadow = true;
+    bankMesh.userData.noGlow = true;
+    this.pond.add(water, bankMesh);
+    // Stones at the waterline and reeds in clumps: they grow in with the dial.
+    let seed = 11;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const stones = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.06, 0).scale(1, 0.55, 0.8), matte({ color: 0xffffff, roughness: 1, flatShading: true }), 46);
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+    for (let i = 0; i < 46; i++) {
+      const th = 2 * Math.PI * rand(), r = W * (0.99 + 0.06 * rand()), k = 0.6 + 0.9 * rand();
+      q.setFromAxisAngle(up, rand() * 6.3);
+      m.compose(V(r * Math.cos(th), r * Math.sin(th), 0.01), q, new THREE.Vector3(k, k, k));
+      stones.setMatrixAt(i, m);
+      stones.setColorAt(i, c.set(0x8e897d).multiplyScalar(0.8 + 0.4 * rand()));
+    }
+    const clumps = 9, per = 11;
+    const reeds = new THREE.InstancedMesh(new THREE.ConeGeometry(0.008, 0.36, 4).translate(0, 0.18, 0), matte({ color: 0xffffff, roughness: 0.9 }), clumps * per);
+    const heads = new THREE.InstancedMesh(new THREE.CapsuleGeometry(0.012, 0.05, 3, 6).translate(0, 0.3, 0), matte({ color: 0x6a4428, roughness: 1 }), clumps * per);
+    for (let k = 0, i = 0; k < clumps; k++) {
+      const th0 = 2 * Math.PI * (k / clumps + 0.04 * rand()), r0 = W * 1.03;
+      for (let j = 0; j < per; j++, i++) {
+        const th = th0 + 0.09 * (rand() - 0.5), r = r0 + 0.12 * (rand() - 0.3), h = 0.65 + 0.6 * rand();
+        q.setFromEuler(new THREE.Euler(0.18 * (rand() - 0.5), 0, 0.18 * (rand() - 0.5)));
+        m.compose(V(r * Math.cos(th), r * Math.sin(th), 0.02), q, new THREE.Vector3(1, h, 1));
+        reeds.setMatrixAt(i, m);
+        reeds.setColorAt(i, c.set(0x5d7f34).lerp(new THREE.Color(0x9aa756), rand()));
+        heads.setMatrixAt(i, rand() < 0.45 ? m : new THREE.Matrix4().makeScale(0, 0, 0));
+      }
+    }
+    for (const o of [stones, reeds, heads]) {
+      o.castShadow = true;
+      o.userData.noGlow = true;
+      this.grown.add(o);
+    }
+    this.pond.add(this.grown);
+    // Lily pads, a few with a flower, drifting slowly with the current.
+    const np = 9;
+    const pad = new THREE.CircleGeometry(0.11, 20, 0.35, 2 * Math.PI - 0.35).rotateX(-Math.PI / 2);
+    this.pads = new THREE.InstancedMesh(pad, matte({ color: 0xffffff, roughness: 0.6, side: THREE.DoubleSide }), np);
+    for (let i = 0; i < np; i++) this.pads.setColorAt(i, c.set(0x3f7d3a).lerp(new THREE.Color(0x6e9d45), rand()));
+    this.padState = new Float32Array(np * 4);
+    for (let i = 0; i < np; i++) this.spawnLeaf(i, this.padState);
+    this.pads.frustumCulled = false;
+    this.pads.receiveShadow = true;
+    this.pads.userData.noGlow = true;
+    this.pond.add(this.pads);
     // Leaves, floating on the current.
     const n = 44;
     const leaf = new THREE.CircleGeometry(0.05, 8).scale(1.6, 0.8, 1).rotateX(-Math.PI / 2);
@@ -666,53 +746,63 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       this.duck.add(e);
     }
     this.duck.add(b, tail, head, bill);
-    this.duck.position.y = -0.06;
+    this.duck.position.y = -0.09;
+    this.duck.userData.size = 1.7;
     this.duck.traverse((o) => (o.userData.noGlow = true));
     this.walker.add(this.duck);
     this.scene.add(this.pond);
   }
 
-  private spawnLeaf(i: number) {
+  private spawnLeaf(i: number, state: Float32Array = this.leafState) {
     const E = this.lesson.extent - 0.2;
     const r = E * Math.sqrt(Math.random()), a = Math.random() * 2 * Math.PI;
-    this.leafState.set([r * Math.cos(a), r * Math.sin(a), Math.random() * 6.3, 0], i * 4);
+    state.set([r * Math.cos(a), r * Math.sin(a), Math.random() * 6.3, 0], i * 4);
   }
 
   /** Leaves drift with the current, turning slowly the way the water twists them. */
   private floatLeaves(dt: number) {
-    if (!this.leaves) return;
+    if (this.leaves) this.drift(this.leaves, this.leafState, dt, 1, 0.01);
+    if (this.pads) this.drift(this.pads, this.padState, dt, 0.35, 0.008);
+  }
+
+  /** Things floating on the water drift with the current, turning slowly the way the water twists them. */
+  private drift(mesh: THREE.InstancedMesh, state: Float32Array, dt: number, pace: number, lift: number) {
     const f = this.lesson.field, E = this.lesson.extent - 0.15, m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
     const k = smoothstep(0.35, 0.85, this.worldT);
-    const n = this.leafState.length / 4;
+    const n = state.length / 4;
     for (let i = 0; i < n; i++) {
       const o = i * 4;
-      let x = this.leafState[o]!, y = this.leafState[o + 1]!;
+      let x = state[o]!, y = state[o + 1]!;
       const u = f.P(x, y), v = f.Q(x, y), s = Math.hypot(u, v);
-      const speed = s > 1e-9 ? (0.1 + 0.7 * Math.cbrt(s / this.fmax)) / s : 0;
+      const speed = s > 1e-9 ? (pace * (0.1 + 0.7 * Math.cbrt(s / this.fmax))) / s : 0;
       x += u * speed * dt;
       y += v * speed * dt;
-      this.leafState[o + 3]! += dt;
-      this.leafState[o + 2]! += 0.5 * curl(f, x, y) * dt;
-      if (x * x + y * y > E * E || this.leafState[o + 3]! > 14 + (i % 5)) {
-        this.spawnLeaf(i);
+      state[o + 3]! += dt;
+      state[o + 2]! += 0.5 * pace * curl(f, x, y) * dt;
+      if (x * x + y * y > E * E || state[o + 3]! > (14 + (i % 5)) / pace) {
+        this.spawnLeaf(i, state);
         continue;
       }
-      this.leafState[o] = x;
-      this.leafState[o + 1] = y;
-      q.setFromAxisAngle(up, this.leafState[o + 2]!);
+      state[o] = x;
+      state[o + 1] = y;
+      q.setFromAxisAngle(up, state[o + 2]!);
       const edge = 1 - smoothstep(E * 0.8, E, Math.hypot(x, y));
-      const sc = Math.max(0.001, k * Math.min(1, this.leafState[o + 3]! / 0.6) * edge);
-      m.compose(V(x, y, 0.01), q, new THREE.Vector3(sc, 1, sc));
-      this.leaves.setMatrixAt(i, m);
+      const sc = Math.max(0.001, k * Math.min(1, state[o + 3]! / 0.6) * edge);
+      m.compose(V(x, y, lift), q, new THREE.Vector3(sc, 1, sc));
+      mesh.setMatrixAt(i, m);
     }
-    this.leaves.instanceMatrix.needsUpdate = true;
+    mesh.instanceMatrix.needsUpdate = true;
   }
 
   protected onWorld(t: number) {
-    this.water.uniforms.uOpacity!.value = 0.62 * t;
-    this.water.uniforms.uGlint!.value = t;
-    ((this.pond.userData.shore as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.9 * smoothstep(0.2, 0.9, t);
+    this.water.uniforms.uOpacity!.value = smoothstep(0, 0.8, t);
+    const bank = smoothstep(0.15, 0.8, t);
+    this.bankMat.opacity = bank;
+    this.bankMat.depthWrite = bank > 0.98;
+    this.grown.visible = t > 0.25;
+    this.grown.scale.y = Math.max(0.001, smoothstep(0.25, 0.9, t));
     if (this.leaves) this.leaves.visible = t > 0.3;
+    if (this.pads) this.pads.visible = t > 0.3;
     // The dust becomes foam on the water.
     this.flow.tint(this.mathColours.slow.clone().lerp(new THREE.Color(0xffffff), t), this.mathColours.fast.clone().lerp(new THREE.Color(0xf2f8ff), t));
     this.styleForWorld();
@@ -721,7 +811,7 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     const k = smoothstep(0.35, 0.65, t);
     (this.walker.material as THREE.Material).visible = k < 0.5;
     this.duck.visible = k >= 0.5;
-    this.duck.scale.setScalar(Math.max(0.001, (k - 0.5) * 2));
+    this.duck.scale.setScalar(Math.max(0.001, (k - 0.5) * 2 * (this.duck.userData.size as number)));
   }
 
   /** Arrows, the region, wheels and the boundary step back or turn to wood and rope as the dial goes to the World end. */

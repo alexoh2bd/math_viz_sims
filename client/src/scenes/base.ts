@@ -128,6 +128,33 @@ export abstract class BaseScene<L extends string, T extends string> {
   private worldInput: HTMLInputElement | null = null;
   /** Seconds since the scene started, for water and other things that move on their own. */
   protected time = 0;
+  /** The key light; in a scene with a real place, it casts soft shadows that deepen towards the World end. */
+  protected sun!: THREE.DirectionalLight;
+  private shadows = false;
+
+  /**
+   * Soft sun shadows over a square of half-width `extent`. Only things marked
+   * castShadow / receiveShadow take part; the shadows' strength follows the dial,
+   * so the maths stays clean and the real place gets the weight of daylight.
+   */
+  protected enableShadows(extent: number) {
+    this.shadows = true;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    const s = this.sun;
+    s.castShadow = true;
+    s.shadow.mapSize.set(2048, 2048);
+    s.shadow.radius = 4;
+    s.shadow.bias = -0.0006;
+    s.shadow.normalBias = 0.02;
+    const cam = s.shadow.camera;
+    cam.left = cam.bottom = -extent;
+    cam.right = cam.top = extent;
+    cam.near = 1;
+    cam.far = 40;
+    cam.updateProjectionMatrix();
+    s.shadow.intensity = 0;
+  }
 
   constructor(host: HTMLElement, layers: readonly L[]) {
     this.host = host;
@@ -153,6 +180,7 @@ export abstract class BaseScene<L extends string, T extends string> {
     this.scene.add(new THREE.HemisphereLight(0xffffff, 0xe8e1d6, 0.35));
     const sun = new THREE.DirectionalLight(0xffffff, 2.3);
     sun.position.set(-6, 8, 3);
+    this.sun = sun;
     // A weak fill from the front right, so undersides are shaded, not dark.
     const fill = new THREE.DirectionalLight(0xfff6ee, 0.7);
     fill.position.set(5, 1, 6);
@@ -293,6 +321,8 @@ export abstract class BaseScene<L extends string, T extends string> {
     this.worldT = Math.min(1, Math.max(0, t));
     // Labels read the dial too: a name tag shows the place's words over the maths, by this much.
     this.host.style.setProperty("--world", this.worldT.toFixed(3));
+    this.host.toggleAttribute("data-world", this.supportsWorld());
+    if (this.shadows) this.sun.shadow.intensity = 0.75 * this.worldT;
     this.onWorld(this.worldT);
     if (this.worldInput && document.activeElement !== this.worldInput) this.worldInput.value = String(1 - this.worldT);
     this.invalidate();

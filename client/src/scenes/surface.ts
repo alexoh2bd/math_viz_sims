@@ -74,6 +74,8 @@ function naturalColour(x: number, y: number, z: number, top: number, steep: numb
   return c.lerp(new THREE.Color(0xd9d5cb), smoothstep(0.92, 0.99, t) * 0.7);
 }
 
+type Species = "pine" | "oak" | "rock";
+
 /** Top shows the whole map; the others look at the hiker, from the south, so east is to the right. */
 const VIEWS: Record<View, { az: number; el: number; k: number }> = {
   default: { az: 0.3, el: 0.78, k: 2.4 },
@@ -210,6 +212,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     this.groups.streams.add(this.streams.mesh);
     this.buildNature();
     this.buildWeather();
+    this.enableShadows(4.6);
+    this.terrain.receiveShadow = true;
     this.onClick((ray) => this.click(ray));
     this.listenForTip();
     this.startWorld(this.s.world?.start ?? 0);
@@ -346,9 +350,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   }
 
   /** Trees on the grass and boulders on the high rock, placed where the real island's colours put forest and stone. */
-  private natureSpots: { kind: "tree" | "rock"; x: number; y: number; z: number; s: number; r: number }[] = [];
-  private trees: THREE.InstancedMesh[] = [];
-  private rocks: THREE.InstancedMesh | null = null;
+  private natureSpots: { kind: Species; x: number; y: number; z: number; s: number; r: number }[] = [];
+  private readonly species = new Map<Species, THREE.InstancedMesh[]>();
 
   private buildNature() {
     const [x0, x1] = this.s.domain.x, [y0, y1] = this.s.domain.y;
@@ -363,20 +366,40 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
       const n = fbm(x * 1.6, y * 1.6), steep = Math.hypot(fx, fy);
       // Keep the hiker's own patch clear, so the person is never lost in a wood.
       if (Math.hypot(x - this.s.start.x, y - this.s.start.y) < 0.35) continue;
-      if (n > 0.5 && t > 0.1 && t < 0.72 && steep < 3.4 && rand() < 0.75) this.natureSpots.push({ kind: "tree", x, y, z, s: 0.75 + 0.5 * rand(), r: rand() * 6.3 });
-      else if (t > 0.12 && t < 0.62 && rand() < 0.07) this.natureSpots.push({ kind: "tree", x, y, z, s: 0.6 + 0.4 * rand(), r: rand() * 6.3 });
+      // Broadleaf woods low down, pines higher up, the two mixing in between.
+      const kind: Species = t + 0.15 * (rand() - 0.5) < 0.38 ? "oak" : "pine";
+      if (n > 0.5 && t > 0.1 && t < 0.72 && steep < 3.4 && rand() < 0.75) this.natureSpots.push({ kind, x, y, z, s: 0.75 + 0.5 * rand(), r: rand() * 6.3 });
+      else if (t > 0.12 && t < 0.62 && rand() < 0.07) this.natureSpots.push({ kind, x, y, z, s: 0.6 + 0.4 * rand(), r: rand() * 6.3 });
       else if ((t > 0.74 || steep > 3.2) && rand() < 0.16) this.natureSpots.push({ kind: "rock", x, y, z, s: 0.5 + 0.8 * rand(), r: rand() * 6.3 });
     }
-    const trees = this.natureSpots.filter((p) => p.kind === "tree").length;
-    const rocks = this.natureSpots.length - trees;
-    const crown = new THREE.InstancedMesh(new THREE.ConeGeometry(0.075, 0.2, 7).translate(0, 0.16, 0), matte({ color: 0x2f5d32, roughness: 0.9, flatShading: true }), trees);
-    const crown2 = new THREE.InstancedMesh(new THREE.ConeGeometry(0.058, 0.14, 7).translate(0, 0.25, 0), matte({ color: 0x3c7139, roughness: 0.9, flatShading: true }), trees);
-    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.012, 0.016, 0.08, 5).translate(0, 0.04, 0), matte({ color: 0x6b4a2f, roughness: 1 }), trees);
-    this.trees = [crown, crown2, trunk];
-    this.rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.05, 0).scale(1, 0.62, 0.85), matte({ color: 0x8d877b, roughness: 1, flatShading: true }), rocks);
-    for (const m of [...this.trees, this.rocks]) {
+    const count = (k: Species) => this.natureSpots.filter((p) => p.kind === k).length;
+    const part = (geo: THREE.BufferGeometry, color: number, n: number, flat = true) => {
+      const m = new THREE.InstancedMesh(geo, matte({ color: 0xffffff, roughness: 0.92, flatShading: flat }), n);
+      // Each one its own shade, the way no two trees are the same green.
+      const base = new THREE.Color(color), c = new THREE.Color(), hsl = { h: 0, s: 0, l: 0 };
+      base.getHSL(hsl);
+      for (let i = 0; i < n; i++) m.setColorAt(i, c.setHSL(hsl.h + 0.03 * (Math.random() - 0.5), hsl.s * (0.85 + 0.3 * Math.random()), hsl.l * (0.8 + 0.4 * Math.random())));
+      return m;
+    };
+    const trunk = () => new THREE.CylinderGeometry(0.011, 0.016, 0.09, 5).translate(0, 0.045, 0);
+    const pines = count("pine"), oaks = count("oak"), rocks = count("rock");
+    this.species.set("pine", [
+      part(new THREE.ConeGeometry(0.075, 0.17, 7).translate(0, 0.14, 0), 0x2c5a34, pines),
+      part(new THREE.ConeGeometry(0.06, 0.15, 7).translate(0, 0.22, 0), 0x356b3a, pines),
+      part(new THREE.ConeGeometry(0.04, 0.11, 7).translate(0, 0.3, 0), 0x3f7a40, pines),
+      part(trunk(), 0x6b4a2f, pines),
+    ]);
+    this.species.set("oak", [
+      part(new THREE.IcosahedronGeometry(0.075, 0).translate(0, 0.15, 0), 0x5f8f3a, oaks),
+      part(new THREE.IcosahedronGeometry(0.055, 0).translate(0.04, 0.2, 0.02), 0x6f9e42, oaks),
+      part(new THREE.IcosahedronGeometry(0.05, 0).translate(-0.04, 0.19, -0.02), 0x4f7f33, oaks),
+      part(trunk(), 0x6b4a2f, oaks),
+    ]);
+    this.species.set("rock", [part(new THREE.DodecahedronGeometry(0.05, 0).scale(1, 0.62, 0.85), 0x8d877b, rocks)]);
+    for (const parts of this.species.values()) for (const m of parts) {
       m.userData.noGlow = true;
-      m.castShadow = false;
+      m.castShadow = true;
+      m.receiveShadow = true;
       this.nature.add(m);
     }
     this.groups.terrain.add(this.nature);
@@ -388,17 +411,16 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     this.nature.visible = g > 0.001;
     if (!this.nature.visible) return;
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
-    let ti = 0, ri = 0;
+    const next = new Map<Species, number>();
     for (const p of this.natureSpots) {
       q.setFromAxisAngle(up, p.r);
       const k = Math.max(0.001, g * p.s);
       m.compose(V(p.x, p.y, p.z - 0.01), q, new THREE.Vector3(k, k, k));
-      if (p.kind === "tree") {
-        for (const tm of this.trees) tm.setMatrixAt(ti, m);
-        ti++;
-      } else this.rocks!.setMatrixAt(ri++, m);
+      const i = next.get(p.kind) ?? 0;
+      for (const tm of this.species.get(p.kind)!) tm.setMatrixAt(i, m);
+      next.set(p.kind, i + 1);
     }
-    for (const tm of [...this.trees, this.rocks!]) {
+    for (const tm of [...this.species.values()].flat()) {
       tm.instanceMatrix.needsUpdate = true;
       tm.computeBoundingSphere();
     }
@@ -461,6 +483,7 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
         const b = new THREE.Mesh(new THREE.SphereGeometry(0.22 + 0.14 * rand(), 16, 12), this.cloudMat);
         b.position.set((i - 3) * 0.17 + 0.05 * rand(), 0.06 * Math.sin(i * 1.7) + (i % 3 === 1 ? 0.1 : 0), 0.18 * (rand() - 0.5));
         b.scale.y = 0.62;
+        b.castShadow = true;
         c.add(b);
       }
       c.scale.setScalar(s);
@@ -539,7 +562,9 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
       m.transparent = true;
     });
     if (this.surf) ((this.surf as THREE.Mesh).material as THREE.Material).opacity = 0.85 * smoothstep(0.3, 1, t);
-    if (this.seaMat) (this.seaMat.uniforms.uColor!.value as THREE.Color).set(COL.sea).lerp(new THREE.Color(0x2b7fae), t);
+    if (this.seaMat) (this.seaMat.uniforms.uColor!.value as THREE.Color).set(COL.sea).lerp(new THREE.Color(0x1d86ad), t);
+    this.mat.waterWall.color.set(0x7fb0d6).lerp(new THREE.Color(0x2c7fa6), t);
+    this.mat.waterWall.opacity = 0.5 + 0.25 * t;
     this.growNature(t);
     this.poseWorld();
   }
@@ -729,6 +754,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     // ...and as a person with a backpack, at the World end of the dial, facing the heading.
     this.person = this.buildPerson();
     this.person.position.copy(pin.position);
+    this.person.traverse((o) => (o.castShadow = true));
+    pin.traverse((o) => (o.castShadow = true));
     this.groups.hiker.add(this.person);
     const you = this.label(pin.position.clone().add(new THREE.Vector3(0, 0.42, 0)), "", this.groups.hiker, "scene-tag hiker");
     this.dualTag(you.element, "you", `$(${x.toFixed(1)}, ${y.toFixed(1)})$`);
@@ -1029,6 +1056,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     }
     if (this.seaMat && this.groups.sea.visible) {
       this.seaMat.uniforms.uTime!.value = this.clock;
+      // Surf breathing in and out along the shore.
+      if (this.surf && this.worldT > 0.3) ((this.surf as THREE.Mesh).material as THREE.Material).opacity = 0.85 * smoothstep(0.3, 1, this.worldT) * (0.6 + 0.4 * Math.sin(this.clock * 1.7));
       falling = true;
     }
     if (this.groups.streams.visible) {
