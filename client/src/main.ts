@@ -749,6 +749,9 @@ const VIEW_TOOLS: [View, string, IconNode][] = [
 function renderTools(step: Step) {
   const box = $("tools");
   box.replaceChildren();
+  // The World ↔ Math dial comes first: it is about what the scene is, before how it is seen.
+  const dial = scene.worldControl();
+  if (dial) box.append(dial, el("span", "sep"));
   for (const [view, label, ic] of VIEW_TOOLS) {
     box.append(ui.button(label, ic, () => {
       scene.setView(view);

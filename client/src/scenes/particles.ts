@@ -80,6 +80,12 @@ export class Particles {
     this.write();
   }
 
+  /** Recolours the dust, slow to fast: foam on real water, ink on the maths. */
+  tint(slow: THREE.Color, fast: THREE.Color) {
+    this.slow.copy(slow);
+    this.fast.copy(fast);
+  }
+
   /** The field changed (or its strongest point did): rescale speeds and colours. */
   measure() {
     const E = this.opts.extent;

@@ -7,6 +7,7 @@ const island: SurfaceScene = {
   tex: "4 - \\tfrac{x^2}{2} - y^2",
   domain: { x: [-3.2, 3.2], y: [-2.6, 2.6] },
   start: { x: 1, y: -1, heading: 0 },
+  world: { start: 1 },
   sea: true,
   contours: [0.5, 1, 1.5, 2, 2.5, 3, 3.5],
   units: "hundreds of metres",
@@ -74,7 +75,7 @@ export const islandHike: LessonOfKind<"surface"> = {
           return near(90) || near(270) ? "north" : near(0) || near(180) ? "east" : null;
         },
       },
-      onEnter: [{ type: "camera", view: "default" }, { type: "readout", name: "elevation", on: true }],
+      onEnter: [{ type: "camera", view: "default" }, { type: "readout", name: "elevation", on: true }, { type: "world", value: 0.5 }],
       answer: {
         kind: "choice",
         correct: "north",
@@ -118,7 +119,7 @@ export const islandHike: LessonOfKind<"surface"> = {
         "To compute it, treat every variable except $x$ as a constant and differentiate as usual.",
       layers: ["terrain", "contours", "sea", "hiker", "east"],
       tools: [],
-      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "camera", view: "side" }, { type: "highlight", target: "east" }],
+      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "camera", view: "side" }, { type: "highlight", target: "east" }, { type: "world", value: 0.3 }],
       answer: {
         kind: "expression",
         vars: ["x", "y"],
@@ -149,7 +150,7 @@ export const islandHike: LessonOfKind<"surface"> = {
       result: "$f_y = -2y$, which is $2$ at $(1, -1)$: uphill, twice as steep as walking east.",
       layers: ["terrain", "contours", "sea", "hiker", "east", "north"],
       tools: [],
-      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "readout", name: "east", on: true }, { type: "highlight", target: "north" }],
+      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "readout", name: "east", on: true }, { type: "highlight", target: "north" }, { type: "world", value: 0.3 }],
       answer: {
         kind: "number",
         target: 2,
@@ -182,7 +183,7 @@ export const islandHike: LessonOfKind<"surface"> = {
         "For a differentiable $f$ it is built from the two partial derivatives: $D_{\\mathbf u} f = f_x\\,u_1 + f_y\\,u_2$. Collect the partials into one vector, the gradient $\\nabla f = (f_x, f_y)$, and this is a dot product: $D_{\\mathbf u} f = \\nabla f \\cdot \\mathbf u$.",
       layers: ["terrain", "contours", "sea", "hiker", "heading"],
       tools: ["heading"],
-      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "camera", view: "default" }, { type: "readout", name: "heading", on: true }],
+      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "camera", view: "default" }, { type: "readout", name: "heading", on: true }, { type: "world", value: 0.7 }],
       answer: { kind: "scene", check: (s) => ({ ok: Math.hypot(s.x - 1, s.y + 1) < 0.05 && headingNear(s, UP, 6) }) },
       onSolved: [
         { type: "setHeading", degrees: UP },
@@ -208,7 +209,7 @@ export const islandHike: LessonOfKind<"surface"> = {
         "In $D_{\\mathbf u} f = \\nabla f \\cdot \\mathbf u$, only the direction of $\\mathbf u$ is yours to choose; its length is always 1.",
       layers: ["terrain", "contours", "sea", "hiker", "heading", "gradient"],
       tools: ["heading"],
-      onEnter: [{ type: "readout", name: "east", on: true }, { type: "readout", name: "north", on: true }],
+      onEnter: [{ type: "readout", name: "east", on: true }, { type: "readout", name: "north", on: true }, { type: "world", value: 0.3 }],
       answer: {
         kind: "number",
         target: Math.sqrt(5),
@@ -253,7 +254,7 @@ export const islandHike: LessonOfKind<"surface"> = {
         "The same idea runs through physics: heat flows along minus the gradient of temperature, and a ball rolls along minus the gradient of height.",
       layers: ["terrain", "contours", "sea", "hiker", "gradient", "rain", "streams", "heading"],
       tools: ["heading", "rain"],
-      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "camera", view: "top" }, { type: "readout", name: "heading", on: true }, { type: "rain", x: 1, y: -1 }],
+      onEnter: [{ type: "setPoint", x: 1, y: -1 }, { type: "camera", view: "top" }, { type: "readout", name: "heading", on: true }, { type: "rain", x: 1, y: -1 }, { type: "world", value: 1 }],
       answer: {
         kind: "scene",
         check: (s) => {

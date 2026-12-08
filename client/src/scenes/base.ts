@@ -88,6 +88,10 @@ export interface LessonScene {
   redrawsTools(c: SceneChange): boolean;
   /** Counts frames drawn: it changes only when something on screen did, so readouts needn't be recomputed otherwise. */
   readonly revision: number;
+  /** The World ↔ Math dial for the toolbar, for a kind that has one, or null. */
+  worldControl(): HTMLElement | null;
+  /** Where the dial is (1 the real place, 0 the maths), or where it is gliding to. */
+  readonly world: number;
 }
 
 type Tween = { from: THREE.Vector3; to: THREE.Vector3; fromTarget: THREE.Vector3; toTarget: THREE.Vector3; t: number };
@@ -118,6 +122,12 @@ export abstract class BaseScene<L extends string, T extends string> {
   private readonly lineResolution = new THREE.Vector2(1, 1);
   /** How far down the toolbar reaches into the canvas: the view is centred on what's left. */
   protected bottomInset = 84;
+  /** The World ↔ Math dial: 1 the real place, 0 the bare maths. */
+  protected worldT = 0;
+  private worldGlide: { from: number; to: number; t: number } | null = null;
+  private worldInput: HTMLInputElement | null = null;
+  /** Seconds since the scene started, for water and other things that move on their own. */
+  protected time = 0;
 
   constructor(host: HTMLElement, layers: readonly L[]) {
     this.host = host;
@@ -179,6 +189,12 @@ export abstract class BaseScene<L extends string, T extends string> {
   protected abstract tick(dt: number, glow: Map<T, number>): boolean;
   /** After layers change. */
   protected onLayers(): void {}
+  /** Whether this kind has a World ↔ Math dial. */
+  protected supportsWorld() {
+    return false;
+  }
+  /** After the dial moves: blend the real place and the maths by t (1 the place, 0 the maths). */
+  protected onWorld(_t: number): void {}
 
   // ---------- the common API ----------
 
@@ -226,6 +242,9 @@ export abstract class BaseScene<L extends string, T extends string> {
         break;
       case "readout":
         break; // readouts are page UI, handled by the step runner
+      case "world":
+        if (this.supportsWorld()) this.worldGlide = { from: this.worldT, to: Math.min(1, Math.max(0, action.value)), t: 0 };
+        break;
       default:
         this.applyOwn(action);
     }
@@ -253,6 +272,54 @@ export abstract class BaseScene<L extends string, T extends string> {
 
   focus(): { x: number; y: number } | null {
     return null;
+  }
+
+  get world() {
+    return this.worldGlide?.to ?? this.worldT;
+  }
+
+  /** Sets the dial at once (the learner's hand on it). */
+  setWorld(t: number) {
+    this.worldGlide = null;
+    this.applyWorld(t);
+  }
+
+  /** Call once from a subclass constructor, after building, to set where the dial starts. */
+  protected startWorld(t: number) {
+    this.applyWorld(t);
+  }
+
+  private applyWorld(t: number) {
+    this.worldT = Math.min(1, Math.max(0, t));
+    // Labels read the dial too: a name tag shows the place's words over the maths, by this much.
+    this.host.style.setProperty("--world", this.worldT.toFixed(3));
+    this.onWorld(this.worldT);
+    if (this.worldInput && document.activeElement !== this.worldInput) this.worldInput.value = String(1 - this.worldT);
+    this.invalidate();
+  }
+
+  /**
+   * The dial in the toolbar: the real place at the left end, the maths at the
+   * right. Dragging it blends one into the other; lessons and the tutor turn it too.
+   */
+  worldControl(): HTMLElement | null {
+    if (!this.supportsWorld()) return null;
+    const input = document.createElement("input");
+    Object.assign(input, { type: "range", min: "0", max: "1", step: "0.01", value: String(1 - this.world) });
+    input.setAttribute("aria-label", "World or maths");
+    input.addEventListener("input", () => this.setWorld(1 - Number(input.value)));
+    this.worldInput = input;
+    const box = document.createElement("label");
+    box.className = "dial";
+    const end = (text: string, cls: string) => {
+      const s = document.createElement("span");
+      s.className = cls;
+      s.textContent = text;
+      return s;
+    };
+    box.dataset.tip = "Turn the real place into its maths";
+    box.append(end("World", "end world"), input, end("Math", "end math"));
+    return box;
   }
 
   /** Where a point (three.js coordinates) is on the page, in client pixels, or null behind the camera. */
@@ -283,6 +350,26 @@ export abstract class BaseScene<L extends string, T extends string> {
     o.center.set(0, 1);
     group.add(o);
     return o;
+  }
+
+  /**
+   * A name tag that says what a thing is in both worlds: the place's words
+   * ("steepest way up") over its maths name ($\\nabla f$), the words showing
+   * as the dial turns towards the World end.
+   */
+  protected dualTag(el: HTMLElement, world: string | undefined, math: string) {
+    el.classList.add("dual");
+    el.replaceChildren();
+    if (world) {
+      const w = document.createElement("span");
+      w.className = "w";
+      w.textContent = world;
+      el.append(w);
+    }
+    const m = document.createElement("span");
+    m.className = "m";
+    setTex(m, math);
+    el.append(m);
   }
 
   /** A small label for an axis or a tick, centred on its point. */
@@ -515,6 +602,15 @@ export abstract class BaseScene<L extends string, T extends string> {
   private frame(dt: number) {
     let moving = this.dirty || this.pulses.length > 0; // the frame after a pulse ends restores its colour
     this.dirty = false;
+    this.time += dt;
+    if (this.worldGlide) {
+      const g = this.worldGlide;
+      g.t = Math.min(1, g.t + dt / 1.4);
+      const k = g.t < 0.5 ? 4 * g.t ** 3 : 1 - (-2 * g.t + 2) ** 3 / 2;
+      this.applyWorld(g.from + (g.to - g.from) * k);
+      if (g.t >= 1) this.worldGlide = null;
+      moving = true;
+    }
     if (this.camTween) {
       moving = true;
       const tw = this.camTween;
@@ -577,3 +673,55 @@ function shadowTexture() {
   shadowTex.colorSpace = THREE.SRGBColorSpace;
   return shadowTex;
 }
+
+/**
+ * Water: a colour with slow glints drifting over it. `fade` (inner, outer
+ * radius) thins it to nothing round a centre, for a pond with no hard edge;
+ * leave it out for water that fills its shape. Set uTime every frame, and
+ * uOpacity to fade it in and out.
+ */
+export function waterMaterial(color: number, opts: { fade?: [number, number]; opacity?: number } = {}) {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(color) },
+      uOpacity: { value: opts.opacity ?? 0.7 },
+      uGlint: { value: 1 },
+      uFade: { value: new THREE.Vector2(...(opts.fade ?? [0, 0])) },
+    },
+    vertexShader: "varying vec2 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xz; gl_Position = projectionMatrix * viewMatrix * w; }",
+    fragmentShader: `
+      uniform float uTime; uniform vec3 uColor; uniform float uOpacity; uniform float uGlint; uniform vec2 uFade; varying vec2 vW;
+      void main() {
+        float w = sin(vW.x * 5.0 + uTime * 0.9) * sin(vW.y * 6.5 - uTime * 0.7) + 0.6 * sin((vW.x + vW.y) * 9.0 + uTime * 1.3);
+        float glint = smoothstep(1.05, 1.5, w) * uGlint;
+        float fade = uFade.y > 0.0 ? 1.0 - smoothstep(uFade.x, uFade.y, length(vW)) : 1.0;
+        vec3 col = mix(uColor, vec3(1.0), 0.1 + 0.4 * glint);
+        gl_FragColor = vec4(col, (uOpacity + 0.2 * glint) * fade);
+        #include <colorspace_fragment>
+      }`,
+  });
+}
+
+/** Smooth 0 to 1 between a and b. */
+export const smoothstep = (a: number, b: number, x: number) => {
+  const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+};
+
+/** Smooth value noise in [0, 1] over the plane, for natural variation (grass, forest patches): no texture files needed. */
+export function noise2(x: number, y: number): number {
+  const h = (i: number, j: number) => {
+    const s = Math.sin(i * 127.1 + j * 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  };
+  const i = Math.floor(x), j = Math.floor(y), fx = x - i, fy = y - j;
+  const u = fx * fx * (3 - 2 * fx), v = fy * fy * (3 - 2 * fy);
+  const a = h(i, j), b = h(i + 1, j), c = h(i, j + 1), d = h(i + 1, j + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+
+/** Noise summed over a few octaves: lumpier, more like ground. */
+export const fbm = (x: number, y: number) => 0.55 * noise2(x, y) + 0.3 * noise2(2.1 * x + 5.3, 2.1 * y - 1.7) + 0.15 * noise2(4.3 * x - 2.9, 4.3 * y + 7.1);

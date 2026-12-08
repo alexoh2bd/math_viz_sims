@@ -23,6 +23,13 @@ export type FieldScene = {
   heightScale: number;
   /** Half-width of the drawn plane. */
   extent: number;
+  /**
+   * The real place the field is, at the World end of the dial: water, with the
+   * field its current. `words` names each labelled thing as it is there ("the
+   * buoy rope" for C), shown with its maths name; `start` is where the dial
+   * starts (0 if left out).
+   */
+  world?: { start?: number; words?: Partial<Record<Labelled, string>> };
 };
 
 /** Things that can be drawn in the scene and switched on or off. */
@@ -276,6 +283,7 @@ function parseFieldCue(l: FieldLesson, name: string, args: string[], text: strin
 }
 
 export const fieldSpec: KindSpec<"field"> = {
+  world: (l) => `water whose current is the field, leaves and foam riding it, wooden paddle wheels, a rubber duck as the walker${l.scene.world?.words?.boundary ? `, C as ${l.scene.world.words.boundary}` : ""}`,
   layers: FIELD_LAYERS,
   targets: { region: "the disk D", boundary: "the circle C", rim: "the circle C", solid: "the curl solid over D", arrows: "the field's arrows" },
   readouts: FIELD_READOUTS,

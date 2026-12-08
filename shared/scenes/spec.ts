@@ -20,6 +20,8 @@ export type SceneTask = { prompt: string; kind: string; min: number; max: number
 export type Args = Record<string, unknown>;
 
 export type KindSpec<K extends SceneKind> = {
+  /** What the World end of the World ↔ Math dial shows, for the tutor; a kind without a dial leaves it out. */
+  world?(lesson: LessonOfKind<K>): string;
   layers: readonly SceneKinds[K]["layer"][];
   /** Each target, described for the tutor. */
   targets: Record<SceneKinds[K]["target"], string>;

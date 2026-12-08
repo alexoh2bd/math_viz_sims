@@ -110,6 +110,12 @@ export type SceneAction<K extends SceneKind = SceneKind> =
   | { type: "annotate"; at: [number, number, number]; text: string }
   | { type: "camera"; view: View }
   | { type: "readout"; name: SceneKinds[K]["readout"]; on: boolean }
+  /**
+   * Turns the World ↔ Math dial, for a kind that has one: 1 is the real place
+   * (water, an island, a hiker), 0 the bare maths (arrows, contours, a point),
+   * and in between the one turning into the other.
+   */
+  | { type: "world"; value: number }
   | SceneKinds[K]["action"];
 
 export type SceneChange = SceneKinds[SceneKind]["change"];

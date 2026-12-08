@@ -18,7 +18,7 @@ import {
 } from "../../../shared/scenes/field.ts";
 import { Particles } from "./particles.ts";
 import { setTex } from "../tex.ts";
-import { arrowHead, BaseScene, C as BASE, type LessonScene, matte, TINT, type ToolUI, V } from "./base.ts";
+import { arrowHead, BaseScene, C as BASE, type LessonScene, matte, smoothstep, TINT, type ToolUI, V, waterMaterial } from "./base.ts";
 
 const C = {
   arrowIn: 0x4a4843,
@@ -204,6 +204,14 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
   /** The opacity the ink being posed right now has, for parts that set their own. */
   private inkAlpha = 1;
 
+  /** The real place at the World end of the dial: a pond, leaves riding the current, a rope of buoys along C, a duck. */
+  private readonly pond = new THREE.Group();
+  private readonly water = waterMaterial(0x3f8fb5, { fade: [0, 0], opacity: 0 });
+  private readonly buoys: THREE.Mesh[] = [];
+  private readonly duck = new THREE.Group();
+  private leaves: THREE.InstancedMesh | null = null;
+  private leafState = new Float32Array(0);
+  private readonly mathColours = { slow: new THREE.Color(0xaab6c8), fast: new THREE.Color(0x1f3354) };
   private readonly mat = {
     arrowIn: new THREE.MeshBasicMaterial({ color: C.arrowIn, side: THREE.DoubleSide }),
     arrowOut: new THREE.MeshBasicMaterial({ color: C.arrowOut, side: THREE.DoubleSide }),
@@ -254,7 +262,9 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     this.sketchH = [0.35 * this.diskMax, 0.35 * this.diskMax, 0.35 * this.diskMax];
     this.buildSketch();
     this.buildCan();
+    this.buildPond();
     this.listenForPointer();
+    this.startWorld(this.lesson.world?.start ?? 0);
     this.start();
   }
 
@@ -570,8 +580,163 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       const cone = new THREE.Mesh(new THREE.ConeGeometry(radius, head, 18), this.mat.edge);
       cone.position.copy(V(R * Math.cos(t), R * Math.sin(t), 0.02));
       cone.quaternion.setFromUnitVectors(up, V(-Math.sin(t), Math.cos(t)).normalize());
+      cone.userData.arrow = true;
       g.add(cone);
     }
+    // On the pond, C is a rope of floats: orange and white, bobbing on the water.
+    this.buoys.length = 0;
+    const n = Math.max(10, Math.round(R * 7));
+    const ball = new THREE.SphereGeometry(0.055, 18, 12);
+    for (let i = 0; i < n; i++) {
+      const t = (2 * Math.PI * i) / n;
+      const b = new THREE.Mesh(ball, i % 2 ? this.buoyMat.white : this.buoyMat.orange);
+      b.position.copy(V(R * Math.cos(t), R * Math.sin(t), 0.03));
+      b.scale.set(1, 0.75, 1);
+      b.userData = { t, noGlow: true };
+      this.buoys.push(b);
+      g.add(b);
+    }
+    this.poseBuoys();
+  }
+
+  private readonly buoyMat = {
+    orange: matte({ color: 0xf07a2a, roughness: 0.45 }),
+    white: matte({ color: 0xf6f3ec, roughness: 0.45 }),
+  };
+
+  private poseBuoys() {
+    const k = smoothstep(0.3, 0.8, this.worldT);
+    for (const b of this.buoys) {
+      b.visible = k > 0.01;
+      b.scale.set(k, 0.75 * k, k);
+      b.position.y = 0.03 + 0.012 * Math.sin(this.clock * 2.2 + (b.userData.t as number) * 5);
+    }
+  }
+
+  protected supportsWorld() {
+    return true;
+  }
+
+  /** The pond: water out to the edge, a sandy shore round it, leaves on the current, and the duck that walks C. */
+  private buildPond() {
+    const E = this.lesson.extent;
+    const water = new THREE.Mesh(new THREE.CircleGeometry(E * 1.05, 96), this.water);
+    water.rotation.x = -Math.PI / 2;
+    water.position.y = 0.002;
+    water.renderOrder = -1;
+    water.userData.noGlow = true;
+    this.water.uniforms.uFade!.value.set(E * 0.9, E * 1.05);
+    const shore = new THREE.Mesh(
+      new THREE.RingGeometry(E * 0.98, E * 1.12, 96),
+      new THREE.MeshBasicMaterial({ color: 0xd9c9a0, transparent: true, opacity: 0, depthWrite: false, toneMapped: false }),
+    );
+    shore.rotation.x = -Math.PI / 2;
+    shore.position.y = 0.001;
+    shore.userData.noGlow = true;
+    this.pond.add(water, shore);
+    this.pond.userData.shore = shore;
+    // Leaves, floating on the current.
+    const n = 44;
+    const leaf = new THREE.CircleGeometry(0.05, 8).scale(1.6, 0.8, 1).rotateX(-Math.PI / 2);
+    this.leaves = new THREE.InstancedMesh(leaf, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, toneMapped: false }), n);
+    const shades = [0x6d8f3a, 0x8aa246, 0xc98b32, 0xb5652b, 0x5b7a33];
+    for (let i = 0; i < n; i++) this.leaves.setColorAt(i, new THREE.Color(shades[i % shades.length]!));
+    this.leafState = new Float32Array(n * 4);
+    for (let i = 0; i < n; i++) this.spawnLeaf(i);
+    this.leaves.frustumCulled = false;
+    this.leaves.userData.noGlow = true;
+    this.pond.add(this.leaves);
+    // The duck rides the walker, so it goes wherever the walk goes.
+    const body = matte({ color: 0xf6c832, roughness: 0.5 });
+    const beak = matte({ color: 0xf08a24, roughness: 0.5 });
+    const eye = new THREE.MeshBasicMaterial({ color: 0x1d1d1d });
+    const b = new THREE.Mesh(new THREE.SphereGeometry(0.09, 20, 14), body);
+    b.scale.set(1.35, 0.8, 1);
+    const tail = new THREE.Mesh(new THREE.ConeGeometry(0.04, 0.08, 10), body);
+    tail.position.set(-0.12, 0.04, 0);
+    tail.rotation.z = Math.PI / 2 + 0.6;
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.058, 18, 12), body);
+    head.position.set(0.075, 0.1, 0);
+    const bill = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 8), beak);
+    bill.scale.set(1.5, 0.45, 1);
+    bill.position.set(0.13, 0.09, 0);
+    for (const side of [-1, 1]) {
+      const e = new THREE.Mesh(new THREE.SphereGeometry(0.009, 8, 6), eye);
+      e.position.set(0.11, 0.12, side * 0.035);
+      this.duck.add(e);
+    }
+    this.duck.add(b, tail, head, bill);
+    this.duck.position.y = -0.06;
+    this.duck.traverse((o) => (o.userData.noGlow = true));
+    this.walker.add(this.duck);
+    this.scene.add(this.pond);
+  }
+
+  private spawnLeaf(i: number) {
+    const E = this.lesson.extent - 0.2;
+    const r = E * Math.sqrt(Math.random()), a = Math.random() * 2 * Math.PI;
+    this.leafState.set([r * Math.cos(a), r * Math.sin(a), Math.random() * 6.3, 0], i * 4);
+  }
+
+  /** Leaves drift with the current, turning slowly the way the water twists them. */
+  private floatLeaves(dt: number) {
+    if (!this.leaves) return;
+    const f = this.lesson.field, E = this.lesson.extent - 0.15, m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    const k = smoothstep(0.35, 0.85, this.worldT);
+    const n = this.leafState.length / 4;
+    for (let i = 0; i < n; i++) {
+      const o = i * 4;
+      let x = this.leafState[o]!, y = this.leafState[o + 1]!;
+      const u = f.P(x, y), v = f.Q(x, y), s = Math.hypot(u, v);
+      const speed = s > 1e-9 ? (0.1 + 0.7 * Math.cbrt(s / this.fmax)) / s : 0;
+      x += u * speed * dt;
+      y += v * speed * dt;
+      this.leafState[o + 3]! += dt;
+      this.leafState[o + 2]! += 0.5 * curl(f, x, y) * dt;
+      if (x * x + y * y > E * E || this.leafState[o + 3]! > 14 + (i % 5)) {
+        this.spawnLeaf(i);
+        continue;
+      }
+      this.leafState[o] = x;
+      this.leafState[o + 1] = y;
+      q.setFromAxisAngle(up, this.leafState[o + 2]!);
+      const edge = 1 - smoothstep(E * 0.8, E, Math.hypot(x, y));
+      const sc = Math.max(0.001, k * Math.min(1, this.leafState[o + 3]! / 0.6) * edge);
+      m.compose(V(x, y, 0.01), q, new THREE.Vector3(sc, 1, sc));
+      this.leaves.setMatrixAt(i, m);
+    }
+    this.leaves.instanceMatrix.needsUpdate = true;
+  }
+
+  protected onWorld(t: number) {
+    this.water.uniforms.uOpacity!.value = 0.62 * t;
+    this.water.uniforms.uGlint!.value = t;
+    ((this.pond.userData.shore as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.9 * smoothstep(0.2, 0.9, t);
+    if (this.leaves) this.leaves.visible = t > 0.3;
+    // The dust becomes foam on the water.
+    this.flow.tint(this.mathColours.slow.clone().lerp(new THREE.Color(0xffffff), t), this.mathColours.fast.clone().lerp(new THREE.Color(0xf2f8ff), t));
+    this.styleForWorld();
+    this.poseBuoys();
+    // The walker is a duck on the pond.
+    const k = smoothstep(0.35, 0.65, t);
+    (this.walker.material as THREE.Material).visible = k < 0.5;
+    this.duck.visible = k >= 0.5;
+    this.duck.scale.setScalar(Math.max(0.001, (k - 0.5) * 2));
+  }
+
+  /** Arrows, the region, wheels and the boundary step back or turn to wood and rope as the dial goes to the World end. */
+  private styleForWorld() {
+    const t = this.worldT;
+    const dim = this.visible.has("flow") ? 0.4 : 1;
+    for (const m of [this.mat.arrowIn, this.mat.arrowOut]) {
+      m.transparent = true;
+      m.opacity = dim * (1 - 0.8 * t);
+    }
+    this.mat.region.opacity = 0.75 * (1 - 0.75 * t);
+    this.mat.wheel.color.set(C.ink).lerp(new THREE.Color(0x8a5a32), t);
+    this.mat.wheelHi.color.set(C.walk).lerp(new THREE.Color(0xd9773a), t);
+    for (const w of this.wheels) ((w.obj.userData.disc as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.7 * (1 - 0.8 * t);
+    for (const c of this.groups.boundary.children) if (c.userData.arrow) c.visible = t < 0.6;
   }
 
   private buildSolid() {
@@ -813,14 +978,10 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     this.shown.clear();
     for (const l of this.visible) this.shown.add(l);
     // With the dust moving, the arrows step back.
-    const dim = this.visible.has("flow");
-    for (const m of [this.mat.arrowIn, this.mat.arrowOut]) {
-      m.transparent = dim;
-      m.opacity = dim ? 0.4 : 1;
-    }
     // Tags, handles and ink are always drawn; what they sit on decides whether each shows.
     for (const g of ["tags", "handles", "ink"] as const) this.groups[g].visible = true;
     this.placeWheels();
+    this.styleForWorld();
   }
 
   // ---------- name tags ----------
@@ -830,7 +991,9 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     if (this.tags.has(on)) this.dropTag(on);
     const el = document.createElement("div");
     el.className = `name-tag tag-${on}`;
-    setTex(el, text);
+    const words = this.lesson.world?.words?.[on];
+    if (words) this.dualTag(el, words, text);
+    else setTex(el, text);
     const obj = new CSS2DObject(el);
     this.groups.tags.add(obj);
     this.tags.set(on, { text, el, obj });
@@ -1492,6 +1655,12 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
       this.flow.update(dt);
       moving = true;
     }
+    if (this.worldT > 0.01) {
+      this.water.uniforms.uTime!.value = this.clock;
+      this.floatLeaves(dt);
+      this.poseBuoys();
+      moving = true;
+    }
     const sincePin = this.clock - this.pinSince;
     if (sincePin < 0.6) {
       // Drops in and settles, like a pin pushed into a map.
@@ -1546,11 +1715,12 @@ export class FieldScene3D extends BaseScene<FieldLayer | "tags" | "handles" | "i
     if (this.walking) this.walked = this.cum[i]!;
     const t = (2 * Math.PI * i) / n;
     this.walker.position.copy(V(R * Math.cos(t), R * Math.sin(t), 0.1));
+    this.duck.rotation.y = t + Math.PI / 2;
     this.posePush(t, i, n);
 
     const hi = new THREE.Color(C.pen);
     const rim = Math.max(glow.get("boundary") ?? 0, glow.get("rim") ?? 0);
-    this.mat.edge.color.set(C.ink).lerp(hi, rim);
+    this.mat.edge.color.set(C.ink).lerp(new THREE.Color(0xcdb68a), this.worldT * 0.85).lerp(hi, rim);
     this.mat.region.color.set(C.region).lerp(hi, (glow.get("region") ?? 0) * 0.45);
     this.mat.solid.emissive.copy(hi).multiplyScalar(0.3 * (glow.get("solid") ?? 0));
     const arrows = glow.get("arrows") ?? 0;

@@ -38,6 +38,10 @@ export const cubicSwirl: LessonOfKind<"field"> = {
     region: { radius: 1, radiusRange: [0.4, 2] },
     heightScale: 0.35,
     extent: 2.5,
+    world: {
+      start: 1,
+      words: { boundary: "the buoy rope", region: "the water inside", arrows: "the current", solid: "how hard the water twists" },
+    },
   },
   steps: [
     {
@@ -76,7 +80,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       layers: ["arrows", "flow", "region", "boundary", "wheels"],
       tools: ["probe"],
       labels: { boundary: "$C$", arrows: "$\\mathbf F = (-y^3,\\ x^3)$" },
-      onEnter: [{ type: "camera", view: "default" }],
+      onEnter: [{ type: "camera", view: "default" }, { type: "world", value: 1 }],
       answer: {
         kind: "scene",
         check: (s) =>
@@ -124,6 +128,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       layers: ["arrows", "region", "boundary", "wheels"],
       tools: ["probe"],
       labels: { boundary: "$C$", arrows: "$\\mathbf F$" },
+      onEnter: [{ type: "world", value: 0.4 }],
       answer: {
         kind: "expression",
         vars: ["x", "y"],
@@ -181,7 +186,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       layers: ["arrows", "region", "boundary", "solid", "rings"],
       tools: ["rings"],
       labels: { region: "$D$", solid: "$z = 3r^2$" },
-      onEnter: [{ type: "camera", view: "default" }],
+      onEnter: [{ type: "camera", view: "default" }, { type: "world", value: 0 }],
       answer: {
         kind: "number",
         target: (3 * Math.PI) / 2,
@@ -213,6 +218,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
         { type: "readout", name: "volume", on: true },
         { type: "readout", name: "circulation", on: true },
         { type: "highlight", target: "boundary" },
+        { type: "world", value: 1 },
       ],
       answer: { kind: "scene", check: walkedOnce },
     },
@@ -238,6 +244,7 @@ export const cubicSwirl: LessonOfKind<"field"> = {
       onEnter: [
         { type: "readout", name: "volume", on: true },
         { type: "readout", name: "circulation", on: true },
+        { type: "world", value: 0.4 },
       ],
       answer: {
         kind: "number",

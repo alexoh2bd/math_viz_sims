@@ -17,7 +17,7 @@ import {
   type SurfaceState,
   type SurfaceTarget,
 } from "../../../shared/scenes/surface.ts";
-import { arrowHead, BaseScene, C, type LessonScene, matte, PEN, type ToolUI, V } from "./base.ts";
+import { arrowHead, BaseScene, C, fbm, type LessonScene, matte, PEN, smoothstep, type ToolUI, V } from "./base.ts";
 import { Particles } from "./particles.ts";
 
 const COL = {
@@ -52,6 +52,26 @@ function landColour(z: number, top: number): THREE.Color {
     if (t <= t1) return new THREE.Color(c0).lerp(new THREE.Color(c1), Math.max(0, (t - t0) / (t1 - t0)));
   }
   return new THREE.Color(stops.at(-1)![1]);
+}
+
+/**
+ * Ground colour as it looks on a real island: wet sand under the shallows,
+ * a beach, grass with darker patches of forest, scrub and bare rock where it is
+ * high or steep, pale stone at the summit. Noise breaks it up the way ground is.
+ */
+function naturalColour(x: number, y: number, z: number, top: number, steep: number): THREE.Color {
+  const n = fbm(x * 1.6, y * 1.6), fine = fbm(x * 4.5 + 7, y * 4.5);
+  const t = z / top;
+  const c = new THREE.Color();
+  if (z < 0) return c.set(0xcabf94).lerp(new THREE.Color(0x5f8a86), Math.min(1, -z / 0.6));
+  if (t < 0.07) return c.set(0xe4d4a2).lerp(new THREE.Color(0xd8c48e), fine);
+  const grass = new THREE.Color(0x86ad55).lerp(new THREE.Color(0x5e8d3d), n);
+  if (n > 0.5 && t > 0.1 && t < 0.72) grass.lerp(new THREE.Color(0x4a7436), smoothstep(0.5, 0.62, n) * 0.8);
+  const rock = new THREE.Color(0x8f897c).lerp(new THREE.Color(0xb0aa9e), fine);
+  c.set(0xd9c99a).lerp(grass, smoothstep(0.07, 0.13, t));
+  c.lerp(new THREE.Color(0x8c8c62), smoothstep(0.55, 0.72, t) * 0.7);
+  c.lerp(rock, Math.max(smoothstep(0.78, 0.92, t + 0.1 * (n - 0.5)), smoothstep(2.6, 3.6, steep) * 0.6));
+  return c.lerp(new THREE.Color(0xd9d5cb), smoothstep(0.92, 0.99, t) * 0.7);
 }
 
 /** Top shows the whole map; the others look at the hiker, from the south, so east is to the right. */
@@ -95,6 +115,22 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   private hoverTip = false;
   private readonly streams: Particles;
   private seaMat!: THREE.ShaderMaterial;
+  /** The ground's colours at each end of the dial, blended into the terrain as it turns. */
+  private colours = { math: new Float32Array(0), world: new Float32Array(0) };
+  /** Trees and rocks, which only the real island has. */
+  private readonly nature = new THREE.Group();
+  private readonly natureMats: THREE.Material[] = [];
+  /** Surf along the shore. */
+  private surf: THREE.Object3D | null = null;
+  /** The hiker as a map pin (the maths: a point) and as a person (the place), swapped by the dial. */
+  private pin = new THREE.Group();
+  private person = new THREE.Group();
+  /** Clouds and the rain falling from them, over the real island while the rain runs. */
+  private readonly weather = new THREE.Group();
+  private readonly cloudMat = matte({ color: 0xffffff, roughness: 1, transparent: true, opacity: 0.9 });
+  private drops3: THREE.InstancedMesh | null = null;
+  private dropPos = new Float32Array(0);
+  private clouds: THREE.Group[] = [];
   private clock = 0;
   private risen = 0;
   private drops: { path: [number, number][]; t: number; ball: THREE.Mesh; trail: THREE.Group }[] = [];
@@ -172,8 +208,11 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
       },
     );
     this.groups.streams.add(this.streams.mesh);
+    this.buildNature();
+    this.buildWeather();
     this.onClick((ray) => this.click(ray));
     this.listenForTip();
+    this.startWorld(this.s.world?.start ?? 0);
     this.start();
   }
 
@@ -302,6 +341,209 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, rx: (x1 - x0) / 2, ry: (y1 - y0) / 2 };
   }
 
+  protected supportsWorld() {
+    return true;
+  }
+
+  /** Trees on the grass and boulders on the high rock, placed where the real island's colours put forest and stone. */
+  private natureSpots: { kind: "tree" | "rock"; x: number; y: number; z: number; s: number; r: number }[] = [];
+  private trees: THREE.InstancedMesh[] = [];
+  private rocks: THREE.InstancedMesh | null = null;
+
+  private buildNature() {
+    const [x0, x1] = this.s.domain.x, [y0, y1] = this.s.domain.y;
+    let seed = 7;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (let k = 0; k < 5000 && this.natureSpots.length < 700; k++) {
+      const x = x0 + (x1 - x0) * rand(), y = y0 + (y1 - y0) * rand();
+      if (!inDomain(this.s, x, y)) continue;
+      const z = this.s.f(x, y), t = z / this.top;
+      if (z <= 0.15) continue;
+      const [fx, fy] = gradient(this.s, x, y);
+      const n = fbm(x * 1.6, y * 1.6), steep = Math.hypot(fx, fy);
+      // Keep the hiker's own patch clear, so the person is never lost in a wood.
+      if (Math.hypot(x - this.s.start.x, y - this.s.start.y) < 0.35) continue;
+      if (n > 0.5 && t > 0.1 && t < 0.72 && steep < 3.4 && rand() < 0.75) this.natureSpots.push({ kind: "tree", x, y, z, s: 0.75 + 0.5 * rand(), r: rand() * 6.3 });
+      else if (t > 0.12 && t < 0.62 && rand() < 0.07) this.natureSpots.push({ kind: "tree", x, y, z, s: 0.6 + 0.4 * rand(), r: rand() * 6.3 });
+      else if ((t > 0.74 || steep > 3.2) && rand() < 0.16) this.natureSpots.push({ kind: "rock", x, y, z, s: 0.5 + 0.8 * rand(), r: rand() * 6.3 });
+    }
+    const trees = this.natureSpots.filter((p) => p.kind === "tree").length;
+    const rocks = this.natureSpots.length - trees;
+    const crown = new THREE.InstancedMesh(new THREE.ConeGeometry(0.075, 0.2, 7).translate(0, 0.16, 0), matte({ color: 0x2f5d32, roughness: 0.9, flatShading: true }), trees);
+    const crown2 = new THREE.InstancedMesh(new THREE.ConeGeometry(0.058, 0.14, 7).translate(0, 0.25, 0), matte({ color: 0x3c7139, roughness: 0.9, flatShading: true }), trees);
+    const trunk = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.012, 0.016, 0.08, 5).translate(0, 0.04, 0), matte({ color: 0x6b4a2f, roughness: 1 }), trees);
+    this.trees = [crown, crown2, trunk];
+    this.rocks = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(0.05, 0).scale(1, 0.62, 0.85), matte({ color: 0x8d877b, roughness: 1, flatShading: true }), rocks);
+    for (const m of [...this.trees, this.rocks]) {
+      m.userData.noGlow = true;
+      m.castShadow = false;
+      this.nature.add(m);
+    }
+    this.groups.terrain.add(this.nature);
+  }
+
+  /** Grows the trees and rocks in with the dial: none at the Math end, full size at the World end. */
+  private growNature(t: number) {
+    const g = smoothstep(0.15, 0.85, t);
+    this.nature.visible = g > 0.001;
+    if (!this.nature.visible) return;
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0);
+    let ti = 0, ri = 0;
+    for (const p of this.natureSpots) {
+      q.setFromAxisAngle(up, p.r);
+      const k = Math.max(0.001, g * p.s);
+      m.compose(V(p.x, p.y, p.z - 0.01), q, new THREE.Vector3(k, k, k));
+      if (p.kind === "tree") {
+        for (const tm of this.trees) tm.setMatrixAt(ti, m);
+        ti++;
+      } else this.rocks!.setMatrixAt(ri++, m);
+    }
+    for (const tm of [...this.trees, this.rocks!]) {
+      tm.instanceMatrix.needsUpdate = true;
+      tm.computeBoundingSphere();
+    }
+  }
+
+  /** A walker in a coral jacket with a backpack, built facing east (+x); turned to the heading. */
+  private buildPerson() {
+    const g = new THREE.Group();
+    const jacket = matte({ color: C.pos, roughness: 0.6 });
+    const dark = matte({ color: 0x3a3a44, roughness: 0.8 });
+    const skin = matte({ color: 0xe0b48e, roughness: 0.7 });
+    const pack = matte({ color: 0x2f5f8a, roughness: 0.7 });
+    for (const side of [-1, 1]) {
+      const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.016, 0.014, 0.12, 8).translate(0, 0.06, 0), dark);
+      leg.position.z = side * 0.022;
+      leg.rotation.z = side * 0.18;
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.011, 0.1, 8).translate(0, -0.05, 0), jacket);
+      arm.position.set(0, 0.215, side * 0.05);
+      arm.rotation.z = -side * 0.35;
+      g.add(leg, arm);
+    }
+    const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.04, 0.07, 4, 12), jacket);
+    body.position.y = 0.17;
+    const bag = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.08, 0.065), pack);
+    bag.position.set(-0.045, 0.18, 0);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.03, 16, 12), skin);
+    head.position.y = 0.265;
+    const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.034, 0.018, 14), pack);
+    hat.position.y = 0.29;
+    const stick = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.24, 5), dark);
+    stick.position.set(0.05, 0.11, 0.07);
+    stick.rotation.z = -0.3;
+    g.add(body, bag, head, hat, stick);
+    // Larger than life, like a figure on a model railway, so it reads at the scale of the island.
+    const big = new THREE.Group();
+    g.scale.setScalar(1.6);
+    big.add(g);
+    return big;
+  }
+
+  /** The hiker as a pin or as a person, crossing over at the middle of the dial. */
+  private poseWorld() {
+    const k = smoothstep(0.35, 0.65, this.worldT);
+    this.pin.scale.setScalar(Math.max(0.001, 1 - k));
+    this.person.scale.setScalar(Math.max(0.001, k));
+    this.pin.visible = k < 0.999;
+    this.person.visible = k > 0.001;
+  }
+
+  /** Clouds over the island and rain falling from them, when the rain is running on the real island. */
+  private buildWeather() {
+    const [x0, x1] = this.s.domain.x, [y0, y1] = this.s.domain.y;
+    const H = this.top + 0.75;
+    const spots: [number, number, number][] = [[x0 * 0.6, y1 * 0.6, 0.75], [x1 * 0.62, y1 * 0.05, 0.6]];
+    let seed = 3;
+    const rand = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    for (const [cx, cy, s] of spots) {
+      const c = new THREE.Group();
+      for (let i = 0; i < 7; i++) {
+        const b = new THREE.Mesh(new THREE.SphereGeometry(0.22 + 0.14 * rand(), 16, 12), this.cloudMat);
+        b.position.set((i - 3) * 0.17 + 0.05 * rand(), 0.06 * Math.sin(i * 1.7) + (i % 3 === 1 ? 0.1 : 0), 0.18 * (rand() - 0.5));
+        b.scale.y = 0.62;
+        c.add(b);
+      }
+      c.scale.setScalar(s);
+      c.position.copy(V(cx, cy, H));
+      c.userData = { cx, cy, s };
+      this.clouds.push(c);
+      this.weather.add(c);
+    }
+    const n = 360;
+    this.drops3 = new THREE.InstancedMesh(
+      new THREE.CylinderGeometry(0.004, 0.004, 0.11, 4),
+      new THREE.MeshBasicMaterial({ color: 0x6f9fc8, transparent: true, opacity: 0.55, depthWrite: false }),
+      n,
+    );
+    this.drops3.frustumCulled = false;
+    this.dropPos = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) this.respawnDrop(i, true);
+    this.weather.add(this.drops3);
+    this.weather.traverse((o) => (o.userData.noGlow = true));
+    this.weather.visible = false;
+    this.groups.streams.add(this.weather);
+  }
+
+  private respawnDrop(i: number, anywhere = false) {
+    const c = this.clouds[i % this.clouds.length]!;
+    const { cx, cy, s } = c.userData as { cx: number; cy: number; s: number };
+    const x = c.position.x + (Math.random() - 0.5) * 1.1 * s, y = -c.position.z + (Math.random() - 0.5) * 0.35 * s;
+    const ground = inDomain(this.s, x, y) ? this.h(x, y) : 0;
+    const H = c.position.y - 0.05;
+    this.dropPos[3 * i] = x;
+    this.dropPos[3 * i + 1] = anywhere ? ground + Math.random() * (H - ground) : H;
+    this.dropPos[3 * i + 2] = y;
+    void cx; void cy;
+  }
+
+  private rainFalls(dt: number) {
+    const k = smoothstep(0.4, 0.9, this.worldT);
+    this.weather.visible = k > 0.01;
+    if (!this.weather.visible) return false;
+    this.cloudMat.opacity = 0.85 * k;
+    (this.drops3!.material as THREE.MeshBasicMaterial).opacity = 0.55 * k;
+    for (const c of this.clouds) {
+      const { cx, cy } = c.userData as { cx: number; cy: number };
+      const p = V(cx + 0.25 * Math.sin(this.clock * 0.08 + cx), cy, this.top + 0.75);
+      c.position.set(p.x, p.y + 0.03 * Math.sin(this.clock * 0.5 + cy), p.z);
+    }
+    const m = new THREE.Matrix4();
+    const n = this.dropPos.length / 3;
+    for (let i = 0; i < n; i++) {
+      const x = this.dropPos[3 * i]!, y = this.dropPos[3 * i + 2]!;
+      this.dropPos[3 * i + 1]! -= dt * 2.6;
+      const ground = inDomain(this.s, x, y) ? this.h(x, y) : 0;
+      if (this.dropPos[3 * i + 1]! < ground) this.respawnDrop(i);
+      m.makeTranslation(this.dropPos[3 * i]!, this.dropPos[3 * i + 1]!, -this.dropPos[3 * i + 2]!);
+      this.drops3!.setMatrixAt(i, m);
+    }
+    this.drops3!.instanceMatrix.needsUpdate = true;
+    return true;
+  }
+
+  protected onWorld(t: number) {
+    // The ground: map colours at the Math end, the real island's at the World end.
+    const geo = this.terrain.geometry;
+    const col = geo.getAttribute("color") as THREE.BufferAttribute;
+    const a = col.array as Float32Array, { math, world } = this.colours;
+    if (math.length === a.length && world.length === a.length) {
+      for (let i = 0; i < a.length; i++) a[i] = math[i]! + (world[i]! - math[i]!) * t;
+      col.needsUpdate = true;
+    }
+    // Contours are the map's ink: they fade back on the real island, but never quite vanish.
+    this.contourLines?.traverse((o) => {
+      const m = (o as THREE.Mesh).material as THREE.Material | undefined;
+      if (!m || Array.isArray(m)) return;
+      m.userData.baseOpacity ??= m.opacity;
+      m.opacity = (m.userData.baseOpacity as number) * (1 - 0.8 * t);
+      m.transparent = true;
+    });
+    if (this.surf) ((this.surf as THREE.Mesh).material as THREE.Material).opacity = 0.85 * smoothstep(0.3, 1, t);
+    if (this.seaMat) (this.seaMat.uniforms.uColor!.value as THREE.Color).set(COL.sea).lerp(new THREE.Color(0x2b7fae), t);
+    this.growNature(t);
+    this.poseWorld();
+  }
+
   private buildTerrain() {
     let at: (a: number, b: number) => [number, number];
     let na = 160, nb = 130;
@@ -322,6 +564,15 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
       const [x, y] = at(a, b);
       return landColour(this.h(x, y), this.top);
     });
+    this.colours.math = Float32Array.from(geo.getAttribute("color").array);
+    const world: number[] = [];
+    for (let j = 0; j <= nb; j++) for (let i = 0; i <= na; i++) {
+      const [x, y] = at(i / na, j / nb);
+      const [fx, fy] = gradient(this.s, x, y);
+      const c = naturalColour(x, y, this.h(x, y), this.top, Math.hypot(fx, fy));
+      world.push(c.r, c.g, c.b);
+    }
+    this.colours.world = Float32Array.from(world);
     this.terrain = new THREE.Mesh(geo, this.mat.land);
     this.groups.terrain.add(this.terrain);
   }
@@ -351,7 +602,11 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
         }
         for (let k = 0; k + 1 < cross.length; k += 2) pts.push(V(cross[k]![0], cross[k]![1], c + 0.012), V(cross[k + 1]![0], cross[k + 1]![1], c + 0.012));
       }
-      if (c === 0) this.groups.sea.add(this.segments(pts, { color: COL.coast, width: PEN.line, opacity: 0.9 }));
+      if (c === 0) {
+        this.groups.sea.add(this.segments(pts, { color: COL.coast, width: PEN.line, opacity: 0.9 }));
+        this.surf = this.segments(pts, { color: 0xffffff, width: 6, opacity: 0 });
+        this.groups.sea.add(this.surf);
+      }
       // Label the whole-number contours where they cross the positive x axis.
       if (c !== 0 && Number.isInteger(c)) {
         let lx = NaN;
@@ -454,8 +709,9 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const z = this.s.f(x, y);
     const [fx, fy] = gradient(this.s, x, y);
 
-    // The hiker: a map pin standing on the ground, with a soft shadow at its foot.
+    // The hiker: a map pin standing on the ground (the maths: a point), with a soft shadow at its foot.
     const pin = new THREE.Group();
+    this.pin = pin;
     const R = 0.075, H = 0.3;
     const cone = new THREE.Mesh(new THREE.ConeGeometry(R * 0.86, H - R, 24, 1, true).rotateX(Math.PI), this.mat.hiker);
     cone.position.y = (H - R) / 2;
@@ -470,6 +726,13 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     // Face the dot at the default camera, from the south-east.
     pin.rotation.y = 0.3;
     this.groups.hiker.add(pin);
+    // ...and as a person with a backpack, at the World end of the dial, facing the heading.
+    this.person = this.buildPerson();
+    this.person.position.copy(pin.position);
+    this.groups.hiker.add(this.person);
+    const you = this.label(pin.position.clone().add(new THREE.Vector3(0, 0.42, 0)), "", this.groups.hiker, "scene-tag hiker");
+    this.dualTag(you.element, "you", `$(${x.toFixed(1)}, ${y.toFixed(1)})$`);
+    this.poseWorld();
     this.contactShadow(x, y, 0.11, 0.11, Math.max(z, this.seaFloor) + 0.012, 0.32, this.groups.hiker);
 
     this.buildSlice("east", (t) => [t, y], this.s.domain.x, fx, [1, 0], COL.east, this.mat.eastSheet, "$f_x$");
@@ -480,7 +743,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const len = Math.min(1.4, 0.45 * m);
     if (len > 1e-3) {
       const tip = this.drapedArrow(this.groups.gradient, x, y, fx / m, fy / m, len, this.mat.gradient, 0.018);
-      this.label(tip.add(new THREE.Vector3(0, 0.18, 0)), "$\\nabla f$", this.groups.gradient, "scene-tag grad");
+      const t = this.label(tip.add(new THREE.Vector3(0, 0.18, 0)), "", this.groups.gradient, "scene-tag grad");
+      this.dualTag(t.element, "steepest way up", "$\\nabla f$");
     }
 
     // The tangent plane: a square patch, z = f + f_x dx + f_y dy, with a crisp edge.
@@ -514,7 +778,8 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const { x, y } = this.state, z = this.s.f(x, y), L = 0.75;
     const a = V(x - dir[0] * L, y - dir[1] * L, z - slope * L), b = V(x + dir[0] * L, y + dir[1] * L, z + slope * L);
     g.add(this.segments([a, b], { color, width: PEN.bold }));
-    this.label(b.clone().add(new THREE.Vector3(0, 0.12, 0)), tag, g, `scene-tag ${layer}`);
+    const o = this.label(b.clone().add(new THREE.Vector3(0, 0.12, 0)), "", g, `scene-tag ${layer}`);
+    this.dualTag(o.element, layer === "east" ? "slope walking east" : "slope walking north", tag);
   }
 
   /** The heading: a compass arrow at the hiker, the path ahead along the ground, and its slope line. */
@@ -527,6 +792,9 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const slope = slopeAt(this.s, x, y, heading);
     const tipAt = this.drapedArrow(g, x, y, ux, uy, 0.7, this.mat.heading, 0.014);
     this.tip.position.copy(tipAt);
+    this.person.rotation.y = t;
+    const facing = this.label(tipAt.clone().add(new THREE.Vector3(0, 0.16, 0)), "", g, "scene-tag heading");
+    this.dualTag(facing.element, "the way you face", "$\\mathbf u$");
     this.buildSlopeRing(g);
     const path: THREE.Vector3[] = [];
     for (let k = 0; k <= 80; k++) {
@@ -765,6 +1033,7 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     }
     if (this.groups.streams.visible) {
       this.streams.update(dt);
+      this.rainFalls(dt);
       falling = true;
     }
     // The heading arrow's tip, while it can be turned by hand: a halo that swells under the pointer.

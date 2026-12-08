@@ -400,3 +400,16 @@ body { --keyboard-zindex: 20; --keyboard-background: var(--sunken); --keyboard-b
 .note.small { font-size: 11px; }
 .note .katex { font-size: 1.05em; }
 .readout .label .katex { font-size: 1.02em; color: var(--ink); }
+
+/* The World ↔ Math dial: the real place at one end, its maths at the other. */
+.dial { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; font-size: 12px; font-weight: 500; white-space: nowrap; }
+.dial input { width: 112px; cursor: pointer; accent-color: var(--ink); }
+.dial .end { color: var(--muted); transition: color 160ms var(--ease); }
+.dial .world { color: #3f8f63; }
+.dial .math { color: #2f66e0; }
+
+/* A name tag in both worlds: the place's words over the maths, the words showing as the dial turns to World. */
+.dual { display: inline-flex; flex-direction: column; align-items: center; gap: 0; text-align: center; }
+.dual .w { display: block; overflow: hidden; font: 600 11px/1.25 var(--sans, inherit); color: #2e6b4a; letter-spacing: 0.01em;
+  opacity: calc(var(--world, 0) * 1.4 - 0.2); max-height: calc(16px * var(--world, 0) * 1.6); white-space: nowrap; }
+.dual .m { display: block; opacity: calc(1 - var(--world, 0) * 0.35); }

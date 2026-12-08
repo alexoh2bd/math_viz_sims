@@ -5,6 +5,12 @@ import { cubicSwirl } from "./lessons/cubic-swirl.ts";
 const cue = (body: string) => parseCue(cubicSwirl, body);
 
 describe("reading a cue", () => {
+  test("world turns the World ↔ Math dial, from 0 to 1", () => {
+    expect(cue("world 0.5")).toEqual({ type: "world", value: 0.5 });
+    expect(cue("world 1")).toEqual({ type: "world", value: 1 });
+    expect(typeof cue("world 2")).toBe("string");
+    expect(typeof cue("world")).toBe("string");
+  });
   test("ink: points, vectors, arrows, traces, labels and demonstration wheels", () => {
     expect(cue("point 0.8 0")).toEqual({ type: "mark", mark: { kind: "point", at: [0.8, 0] } });
     expect(cue("vector -0.5 0.5")).toEqual({ type: "mark", mark: { kind: "vector", at: [-0.5, 0.5] } });

@@ -21,6 +21,8 @@ export type SurfaceScene = {
   contours: number[];
   /** What the units are, for the tutor, e.g. "hundreds of metres". */
   units?: string;
+  /** Where the World ↔ Math dial starts: 1 the real island, 0 the bare surface (0 if left out). */
+  world?: { start?: number };
 };
 
 export const SURFACE_LAYERS = ["terrain", "contours", "sea", "hiker", "east", "north", "heading", "gradient", "plane", "rain", "streams", "route"] as const;
@@ -172,6 +174,7 @@ function place(l: SurfaceLesson, a: Args): { x: number; y: number } | string | n
 }
 
 export const surfaceSpec: KindSpec<"surface"> = {
+  world: () => "a real island: grass, forest, rock, surf, a hiker figure, clouds and rain",
   layers: SURFACE_LAYERS,
   targets: {
     terrain: "the surface z = f(x, y)",
