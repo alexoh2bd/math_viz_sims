@@ -9,7 +9,8 @@ import { currentUser } from "./auth.ts";
 import { openDb } from "./db.ts";
 import { createTts } from "./tts.ts";
 import { createStt } from "./stt.ts";
-import { createOpenRouterModel } from "./openrouter.ts";
+import { createOpenRouterModel, createOpenRouterQuestions } from "./openrouter.ts";
+import { createSuggester, SuggestError } from "./suggest.ts";
 import { createTutor } from "./tutor.ts";
 
 const port = Number(process.env.PORT ?? 8811);
@@ -27,6 +28,8 @@ const tutor = createTutor({
     ...(openRouterKey ? { openrouter: createOpenRouterModel({ apiKey: openRouterKey }) } : {}),
   },
 });
+// Suggested questions run on the cheap model only: they are offered, never relied on.
+const suggest = createSuggester({ model: openRouterKey ? createOpenRouterQuestions({ apiKey: openRouterKey, model: process.env.QUESTIONS_MODEL }) : undefined });
 const transcribe = createStt({ apiKey: process.env.ELEVENLABS_API_KEY });
 const speak = createTts({ apiKey: process.env.ELEVENLABS_API_KEY, cacheDir: process.env.TTS_CACHE_DIR ?? "data/tts" });
 
@@ -47,6 +50,16 @@ app.post("/api/transcribe", async (c) => transcribe(await c.req.arrayBuffer(), c
 
 // One tutor turn, streamed back as newline-delimited JSON (see TutorEvent).
 app.post("/api/tutor", async (c) => tutor(await c.req.json().catch(() => null)));
+
+// Two or three questions the learner could ask next (see server/suggest.ts).
+app.post("/api/suggest", async (c) => {
+  try {
+    return c.json(await suggest(await c.req.json().catch(() => null)));
+  } catch (err) {
+    if (err instanceof SuggestError) return c.json({ error: err.message }, 400);
+    throw err;
+  }
+});
 
 app.post("/api/sessions", async (c) => {
   const body = await c.req.json<{ learnerId?: unknown; lessonId?: unknown }>().catch(() => ({}) as Record<string, unknown>);

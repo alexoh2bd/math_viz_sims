@@ -94,6 +94,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       prompt:
         "Parametrize the hoop by $\\mathbf r(t) = \\langle\\cos t, \\sin t, 0\\rangle$, $0 \\le t \\le 2\\pi$. Compute the circulation $\\oint_C \\mathbf F\\cdot d\\mathbf r = \\int_0^{2\\pi}\\mathbf F(\\mathbf r(t))\\cdot\\mathbf r'(t)\\,dt$.",
       goal: "On the hoop F = ⟨−sin t, cos t, 0⟩ and r′(t) = ⟨−sin t, cos t, 0⟩, so the integrand is 1 and the circulation is 2π.",
+      asks: ["What does $\\mathbf F\\cdot d\\mathbf r$ actually add up?", "Why only the wind along the wire, not across it?", "What is the bead's push telling me?"],
       hints: [
         "On the hoop $z = 0$, so $\\mathbf F(\\mathbf r(t)) = \\langle -\\sin t,\\ \\cos t,\\ 0\\rangle$.",
         "$\\mathbf r'(t) = \\langle -\\sin t,\\ \\cos t,\\ 0\\rangle$. Dot them.",
@@ -145,6 +146,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       intro: "Now the spin of the wind.",
       prompt: "Compute $\\operatorname{curl}\\mathbf F$ for $\\mathbf F = \\langle -y,\\ x,\\ xz\\rangle$. Type it as <a, b, c>.",
       goal: "curl F = ⟨0, −z, 2⟩: it varies from point to point, yet its flux through any net on the hoop will come out the same.",
+      asks: ["What does curl measure, in plain words?", "Why does the paddle wheel tilt higher up?", "Which partial derivatives do I need first?"],
       hints: ["$P = -y$, $Q = x$, $R = xz$.", "The $\\mathbf j$-component is $\\frac{\\partial P}{\\partial z} - \\frac{\\partial R}{\\partial x} = 0 - z$."],
       insight: "$\\operatorname{curl}\\mathbf F = \\langle 0, -z, 2\\rangle$. On the floor it's straight up; higher up it tilts. Move the probe to see the paddle wheel follow it.",
       say: "Watch the wheel tilt as you climb.",
@@ -171,6 +173,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       prompt:
         "A net on the hoop has to be oriented to match the hoop's direction: curl the fingers of your right hand the way the hoop goes, and your thumb points the way of the normals. Flip the normals to match.",
       goal: "Apply the right-hand rule: counterclockwise seen from above means the normals point up.",
+      asks: ["Why does the direction of the normals matter?", "How does the right-hand rule work here?", "What happens if I flip the normals?"],
       hints: ["Seen from above, the hoop goes counterclockwise. Curl your right hand that way: where does your thumb point?"],
       insight: "Up. The hoop going counterclockwise seen from above, and normals pointing up, agree by the right-hand rule. Stokes' theorem needs them to.",
       say: "Thumb up. Now they match.",
@@ -189,6 +192,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       prompt:
         "With the net flat ($h = 0$, the unit disk, normal $\\mathbf k$), compute the flux of the curl, $\\iint_S \\operatorname{curl}\\mathbf F\\cdot d\\mathbf S$.",
       goal: "On the disk, curl F · k = 2, so the flux is 2 × π = 2π: the same as the circulation.",
+      asks: ["What is $d\\mathbf S$ on a flat disk?", "Why dot the curl with the normal?", "Should this match the circulation round the hoop?"],
       hints: ["On the flat net, $d\\mathbf S = \\mathbf k\\,dA$. What is $\\operatorname{curl}\\mathbf F\\cdot\\mathbf k$?", "Then multiply by the disk's area."],
       insight: "$\\operatorname{curl}\\mathbf F\\cdot\\mathbf k = 2$ everywhere on the disk, so the flux is $2\\cdot\\pi = 2\\pi$, the same as the circulation round the hoop.",
       say: "Same as round the rim.",
@@ -225,6 +229,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       prompt:
         "Grab the knob on top of the film and drag it up to blow the film into a bubble, at least to height $h = 1.2$. Watch the flux of $\\operatorname{curl}\\mathbf F$ as it bulges.",
       goal: "Discover Stokes' theorem: the flux of curl F through any net on the hoop (oriented to match) equals the circulation round the hoop, 2π.",
+      asks: ["Why wouldn't the shape of the net matter?", "What if the net had a hole in it?", "Where does this show up in the real world?"],
       hints: ["Drag the knob on top of the film upward (or use the height slider) and watch the flux readout.", "Compare it with the circulation readout."],
       insight: "It stays $2\\pi$, the circulation round the hoop. Stokes' theorem: $\\iint_S \\operatorname{curl}\\mathbf F\\cdot d\\mathbf S = \\oint_C \\mathbf F\\cdot d\\mathbf r$ for every surface $S$ with edge $C$. Only the edge matters.",
       say: "Only the edge matters.",

@@ -19,6 +19,7 @@ import type { ToolUI } from "./scenes/base.ts";
 import { createScene } from "./scenes/index.ts";
 import { setTex } from "./tex.ts";
 import { Sounds } from "./sounds.ts";
+import { AskRow } from "./asks.ts";
 import { askTutor, type ChatLine } from "./tutor.ts";
 import { Voice } from "./voice.ts";
 import { Waveform } from "./waveform.ts";
@@ -164,6 +165,7 @@ function learnerSays(text: string, spoken = false) {
   const bubble = el("div", `msg learner${spoken ? " spoken" : ""}`);
   setTex(bubble, learnerTex(text));
   thread.append(bubble);
+  asks.hide();
   history.push({ role: "learner", text });
   scrollDown();
 }
@@ -174,6 +176,7 @@ function learnerDid(text: string, forTutor: string) {
   stopTutor();
   scene.fadeInk();
   thread.append(el("div", "msg learner action", icon(Hand), text));
+  asks.hide();
   history.push({ role: "learner", text: `(In the scene) ${forTutor}` });
   scrollDown();
 }
@@ -199,6 +202,7 @@ function stopTutor() {
  */
 async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" | "fidgeting"; fallback?: string; reflecting?: boolean } = {}) {
   stopTutor();
+  asks.hide();
   const turn = new AbortController();
   tutorTurn = turn;
   const body = tutorMessage();
@@ -282,6 +286,11 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
   }
   if (written) history.push({ role: "tutor", text: written });
   log("tutor", { step: lesson.steps[current]!.id, reply: text, said, notes, actions, nudge: opts.nudge ?? null, provider: tutorModel(), ok });
+  // Follow-ups to what it said; questions for a smaller next step once the learner seems stuck.
+  if (text && !turn.signal.aborted && !opts.reflecting) {
+    const unsolved = !solved.has(lesson.steps[current]!.id);
+    void asks.offer(unsolved && (tries >= 2 || opts.nudge) ? "stuck" : "reply");
+  }
 }
 
 function stepDivider(i: number, step: Step) {
@@ -344,6 +353,8 @@ function enterStep(i: number) {
   renderComposer(step);
   renderTools(step);
   renderProgress();
+  asks.reset();
+  void asks.offer("start");
   log("step_enter", { step: step.id });
 }
 
@@ -357,6 +368,7 @@ function guess(step: Step, option: string) {
   scene.setTools(liveTools(step));
   renderComposer(step);
   renderTools(step);
+  void asks.offer("start");
 }
 
 // ---------- composer ----------
@@ -377,7 +389,25 @@ const reply = new MathInput({
     return a.kind === "expression" || a.kind === "vector" ? a.vars : [];
   },
   submit: () => compose.requestSubmit(),
-  input: () => renderSend(),
+  input: () => {
+    renderSend();
+    // Out of the way while the learner writes their own; back if they clear it.
+    $("asks").toggleAttribute("data-typing", !!reply.value);
+  },
+});
+
+const asks = new AskRow($("asks"), {
+  turn: (moment) =>
+    closing || guessing() ? null : { lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history, moment, asked: [] },
+  stillFits: () => tutorTurn === null && !closing && !guessing() && mic.state === "idle",
+  ask: (q, source) => {
+    log("ask_suggested", { step: lesson.steps[current]!.id, text: q.text, kind: q.kind, source });
+    send(q.text, false);
+    requestAnimationFrame(() => reply.focus());
+  },
+  hover: (about) => scene.apply({ type: "highlight", target: about } as SceneAction),
+  tex: (b, text) => setTex(b, learnerTex(text)),
+  shown: scrollDown,
 });
 $("field").prepend(reply.root);
 compose.prepend(reply.switchButton);
@@ -556,7 +586,10 @@ function judge(step: Step, input: string, r: CheckResult) {
   log("answer", { step: step.id, input, ok: false, feedback: r.feedback ?? null, reply: byTutor ? "tutor" : "feedback" });
   sounds.wrong();
   if (byTutor) void askTheTutor({ notTheAnswer: { counted: true, note: r.feedback }, fallback: r.feedback ?? "Not quite. Try again, or ask for a hint." });
-  else tutorSays(r.feedback!, { tone: "wrong", spoken: r.say });
+  else {
+    tutorSays(r.feedback!, { tone: "wrong", spoken: r.say });
+    if (tries >= 2) void asks.offer("stuck");
+  }
   delete compose.dataset.shake;
   void compose.offsetWidth; // restart the animation
   compose.dataset.shake = "";
@@ -596,6 +629,7 @@ function markSolved(step: Step) {
       tutorSays(lesson.reflect.prompt, { spoken: lesson.reflect.say });
     }
     renderComposer(step);
+    if (!closing) void asks.offer("solved");
   }, REVEAL_PAUSE_MS);
 }
 

@@ -170,6 +170,12 @@ export type Step<K extends SceneKind = SceneKind> = {
   pick?: Omit<ScenePick<K>, "tools">;
   /** What the learner should understand after this step (for the tutor). */
   goal: string;
+  /**
+   * Questions a learner might ask here, in their own voice: shown as "You could
+   * ask" suggestions when the question model is slow or unavailable, and as
+   * examples of the register it should write in.
+   */
+  asks?: string[];
   /** Ordered from gentle to strong. Never contains the answer outright. */
   hints: string[];
   /** Shown once the step is solved. */

@@ -1,3 +1,4 @@
+import type { QuestionModel } from "./suggest.ts";
 import type { TutorModel } from "./tutor.ts";
 
 /** A cheap, fast model; answer checking never depends on it. */
@@ -61,6 +62,35 @@ export function createOpenRouterModel(opts: { apiKey: string; fetch?: typeof fet
         .filter((c) => c.name)
         .map((c, i) => ({ id: c.id || `call_${i}`, type: "function" as const, function: { name: c.name, arguments: c.args || "{}" } }));
       return { text, toolCalls };
+    },
+  };
+}
+
+/**
+ * The model that writes suggested questions: the same cheap model, asked for
+ * JSON only, short, and a little warmer so the questions vary.
+ */
+export function createOpenRouterQuestions(opts: { apiKey: string; fetch?: typeof fetch; model?: string }): QuestionModel {
+  const doFetch = opts.fetch ?? fetch;
+  return {
+    async completeJson({ system, user, signal }) {
+      const res = await doFetch("https://openrouter.ai/api/v1/chat/completions", {
+        method: "POST",
+        signal,
+        headers: { authorization: `Bearer ${opts.apiKey}`, "content-type": "application/json" },
+        body: JSON.stringify({
+          model: opts.model ?? OPENROUTER_MODEL,
+          reasoning: { enabled: false },
+          provider: { sort: "latency" },
+          response_format: { type: "json_object" },
+          max_tokens: 260,
+          temperature: 0.8,
+          messages: [{ role: "system", content: system }, { role: "user", content: user }],
+        }),
+      });
+      if (!res.ok) throw new Error(`openrouter ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`);
+      const json = (await res.json()) as { choices?: { message?: { content?: string | null } }[] };
+      return json.choices?.[0]?.message?.content ?? "";
     },
   };
 }
