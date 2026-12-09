@@ -21,7 +21,8 @@ export type Args = Record<string, unknown>;
 
 export type KindSpec<K extends SceneKind> = {
   /** What the World end of the World ↔ Math dial shows, for the tutor; a kind without a dial leaves it out. */
-  world?(lesson: LessonOfKind<K>): string;
+  /** The real place the World ↔ Math dial shows, in a few words; undefined for a lesson with no dial. */
+  world?(lesson: LessonOfKind<K>): string | undefined;
   layers: readonly SceneKinds[K]["layer"][];
   /** Each target, described for the tutor. */
   targets: Record<SceneKinds[K]["target"], string>;

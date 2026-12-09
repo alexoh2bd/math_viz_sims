@@ -1,5 +1,5 @@
 import type { LessonOfKind } from "../lesson.ts";
-import { type FlowScene, normal } from "../scenes/flow.ts";
+import { angleBetween, type FlowScene, normal } from "../scenes/flow.ts";
 
 const TAU = 2 * Math.PI;
 
@@ -27,6 +27,17 @@ export const hoopScene: FlowScene = {
   extent: 1.5,
   zRange: [0, 2.2],
   arrowScale: 0.2,
+  world: {
+    start: 1,
+    place: "a meadow where the wind swirls round: a brass wire hoop lying in the grass with a bead threaded on it, a soap film across the hoop, dandelion seeds riding the wind, a pinwheel as the paddle wheel",
+    tags: {
+      curve: ["the wire hoop", "$C$"],
+      surface: ["the soap film", "$S$"],
+      bead: ["the wind's push on the bead", "$\\mathbf F\\cdot\\mathbf T$"],
+      wheel: ["a pinwheel", "$\\nabla\\times\\mathbf F$"],
+      field: ["the wind", "$\\mathbf F$"],
+    },
+  },
 };
 
 export const hoopNetPointsUp = (flipped: boolean, h: number) => normal(hoopScene.patches[0]!, 0.5, 1, h, flipped)[2] > 0;
@@ -62,7 +73,24 @@ export const stokesHoop: LessonOfKind<"flow"> = {
     {
       id: "circulation",
       title: "Round the hoop",
-      intro: "Start on the hoop itself.",
+      predict: {
+        prompt:
+          "A bead is threaded on the hoop, and the wind pushes it along the wire. Drag the bead round the hoop and watch the coral arrow: where does the wind push it hardest? Lock in a spot, or pick.",
+        say: "Feel the push first.",
+        scene: {
+          tools: ["bead"],
+          layers: ["bead"],
+          how: "Drag the bead, then lock in",
+          lockIn: true,
+          read: (_s, c) => (c.kind === "bead" ? "spot" : null),
+        },
+        options: [
+          { id: "spot", label: "Hardest in one spot", reveal: "It looks like it should be, but the push is the same everywhere: the wind blows along the hoop at the same strength all the way round." },
+          { id: "same", label: "The same all the way round", reveal: "You called it: the push along the wire is the same at every point." },
+          { id: "cancel", label: "It pushes back somewhere, so it cancels", reveal: "It never pushes back: the push along the wire is the same, forwards, all the way round." },
+        ],
+      },
+      intro: "Now add the pushes up.",
       prompt:
         "Parametrize the hoop by $\\mathbf r(t) = \\langle\\cos t, \\sin t, 0\\rangle$, $0 \\le t \\le 2\\pi$. Compute the circulation $\\oint_C \\mathbf F\\cdot d\\mathbf r = \\int_0^{2\\pi}\\mathbf F(\\mathbf r(t))\\cdot\\mathbf r'(t)\\,dt$.",
       goal: "On the hoop F = ⟨−sin t, cos t, 0⟩ and r′(t) = ⟨−sin t, cos t, 0⟩, so the integrand is 1 and the circulation is 2π.",
@@ -75,9 +103,9 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       result: "The circulation round the hoop is $\\oint_C \\mathbf F\\cdot d\\mathbf r = 2\\pi$.",
       explain:
         "The line integral $\\int_C \\mathbf F\\cdot d\\mathbf r$ adds up the component of $\\mathbf F$ along the curve, times length. If $\\mathbf F$ is the force on a bead sliding round the hoop, it is the work done in one lap.",
-      layers: ["field", "curve"],
-      tools: [],
-      onEnter: [{ type: "camera", view: "default" }, { type: "highlight", target: "curve" }],
+      layers: ["field", "curve", "bead"],
+      tools: ["bead"],
+      onEnter: [{ type: "camera", view: "default" }, { type: "highlight", target: "curve" }, { type: "readout", name: "lap", on: true }, { type: "world", value: 1 }],
       answer: {
         kind: "number",
         target: TAU,
@@ -88,11 +116,32 @@ export const stokesHoop: LessonOfKind<"flow"> = {
           { value: Math.PI, feedback: "The integrand is $\\sin^2 t + \\cos^2 t$. What is that?", mistake: "Integrates $\\sin^2 t + \\cos^2 t$ as if it were $\\tfrac12$", say: "Look at the integrand again." },
         ],
       },
-      onSolved: [{ type: "readout", name: "circulation", on: true }],
+      onSolved: [{ type: "readout", name: "circulation", on: true }, { type: "lap" }],
     },
     {
       id: "curl",
       title: "The spin inside",
+      predict: {
+        prompt:
+          "The pinwheel stands on the grass, inside the hoop. Turn it with the Turn and Tilt sliders: which way should it face to spin fastest down here? Lock in, or pick.",
+        say: "Find its sweet spot.",
+        scene: {
+          tools: ["axis"],
+          layers: ["probe", "wheel"],
+          how: "Turn the pinwheel, then lock in",
+          lockIn: true,
+          read: (s, c) => {
+            if (c.kind !== "axis") return null;
+            const a = angleBetween(s.axis, [0, 0, 1]);
+            return a < 20 || a > 160 ? "up" : a > 70 && a < 110 ? "side" : "tilted";
+          },
+        },
+        options: [
+          { id: "up", label: "Axle straight up", reveal: "You found it: down here the spin is all about the vertical." },
+          { id: "tilted", label: "Axle tilted", reveal: "Not down here: on the floor the spin is all about the vertical. It tilts higher up." },
+          { id: "side", label: "Axle sideways", reveal: "Sideways it barely turns: on the floor the spin is all about the vertical." },
+        ],
+      },
       intro: "Now the spin of the wind.",
       prompt: "Compute $\\operatorname{curl}\\mathbf F$ for $\\mathbf F = \\langle -y,\\ x,\\ xz\\rangle$. Type it as <a, b, c>.",
       goal: "curl F = ⟨0, −z, 2⟩: it varies from point to point, yet its flux through any net on the hoop will come out the same.",
@@ -102,6 +151,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       result: "$\\operatorname{curl}\\mathbf F = \\langle 0, -z, 2\\rangle$: straight up on the floor, tilting higher up.",
       layers: ["field", "curve", "probe", "wheel"],
       tools: ["probe", "axis"],
+      onEnter: [{ type: "setProbe", x: 0.4, y: 0.2, z: 0.2 }, { type: "world", value: 0.7 }],
       answer: {
         kind: "vector",
         vars: ["x", "y", "z"],
@@ -129,6 +179,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
         "Stokes' theorem needs the surface's orientation and its boundary's direction to fit together: walking along the boundary in its direction with your head pointing along the normal, the surface is on your left.",
       layers: ["field", "curve", "surface", "normals"],
       tools: ["flip"],
+      onEnter: [{ type: "world", value: 0.3 }],
       answer: { kind: "scene", check: (s) => (hoopNetPointsUp(s.flipped, s.p) ? { ok: true } : { ok: false }) },
     },
     {
@@ -144,7 +195,7 @@ export const stokesHoop: LessonOfKind<"flow"> = {
       result: "The flux of the curl through the flat net is $2\\cdot\\pi = 2\\pi$, the same as the circulation.",
       layers: ["field", "curve", "surface", "normals"],
       tools: [],
-      onEnter: [{ type: "setParam", value: 0 }],
+      onEnter: [{ type: "setParam", value: 0 }, { type: "setFlip", flipped: true }, { type: "world", value: 0.5 }],
       answer: {
         kind: "number",
         target: TAU,
@@ -160,11 +211,21 @@ export const stokesHoop: LessonOfKind<"flow"> = {
     {
       id: "dome",
       title: "Any net at all",
-      intro: "Last one. Predict, then check.",
+      predict: {
+        prompt:
+          "Now blow the film into a bubble. Up there the curl is different: $\\langle 0, -z, 2\\rangle$ tilts. What will happen to the flux of $\\operatorname{curl}\\mathbf F$ through the film as it bulges?",
+        say: "Guess, then blow.",
+        options: [
+          { id: "same", label: "It stays $2\\pi$", reveal: "You called it: it doesn't budge." },
+          { id: "grows", label: "It grows with the film's area", reveal: "A bigger film, but the flux doesn't grow: it stays $2\\pi$." },
+          { id: "shrinks", label: "It shrinks as the curl tilts away", reveal: "The curl does tilt, but the film tilts to meet it: the flux stays $2\\pi$." },
+        ],
+      },
+      intro: "Last one. Blow the bubble.",
       prompt:
-        "Now raise the net into a dome. The curl is different up there ($\\langle 0, -z, 2\\rangle$ tilts). What happens to the flux of $\\operatorname{curl}\\mathbf F$ through it?",
+        "Grab the knob on top of the film and drag it up to blow the film into a bubble, at least to height $h = 1.2$. Watch the flux of $\\operatorname{curl}\\mathbf F$ as it bulges.",
       goal: "Discover Stokes' theorem: the flux of curl F through any net on the hoop (oriented to match) equals the circulation round the hoop, 2π.",
-      hints: ["Drag the height and watch the flux readout.", "Compare it with the circulation readout."],
+      hints: ["Drag the knob on top of the film upward (or use the height slider) and watch the flux readout.", "Compare it with the circulation readout."],
       insight: "It stays $2\\pi$, the circulation round the hoop. Stokes' theorem: $\\iint_S \\operatorname{curl}\\mathbf F\\cdot d\\mathbf S = \\oint_C \\mathbf F\\cdot d\\mathbf r$ for every surface $S$ with edge $C$. Only the edge matters.",
       say: "Only the edge matters.",
       result: "The flux of the curl through every net on the hoop is $2\\pi$: Stokes' theorem.",
@@ -173,28 +234,8 @@ export const stokesHoop: LessonOfKind<"flow"> = {
         "Why: cut $S$ into tiny patches. The circulation round each patch is about $(\\operatorname{curl}\\mathbf F\\cdot\\mathbf n)\\,\\Delta S$. Adding them up, each inside edge is walked twice in opposite directions and cancels, leaving only the outer edge.",
       layers: ["field", "curve", "surface", "normals"],
       tools: ["param"],
-      onEnter: [{ type: "readout", name: "flux", on: true }, { type: "readout", name: "circulation", on: true }, { type: "readout", name: "param", on: true }],
-      answer: {
-        kind: "choice",
-        correct: "same",
-        options: [
-          { id: "same", label: "It stays $2\\pi$" },
-          {
-            id: "grows",
-            label: "It grows with the net's area",
-            feedback: "Drag the height and watch the flux readout.",
-            mistake: "Thinks a bigger surface catches more curl; misses that only the edge matters",
-            say: "Watch the readout as you drag.",
-          },
-          {
-            id: "shrinks",
-            label: "It shrinks as the curl tilts away",
-            feedback: "The curl does tilt up there. Drag the height and watch the flux, though.",
-            mistake: "Tracks the tilt of the curl but not the larger, tilted net that makes up for it",
-            say: "Try it and watch the flux.",
-          },
-        ],
-      },
+      onEnter: [{ type: "readout", name: "flux", on: true }, { type: "readout", name: "circulation", on: true }, { type: "readout", name: "param", on: true }, { type: "setFlip", flipped: true }, { type: "world", value: 1 }],
+      answer: { kind: "scene", check: (st) => (st.p >= 1.2 ? { ok: true } : { ok: false }) },
     },
   ],
 };

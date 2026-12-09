@@ -21,13 +21,14 @@ export function cueGuide(lesson: Lesson): [string, string][] {
   const own: [string, string][] = spec.cues?.guide(lesson) ?? [];
   const ownNames = new Set(own.map(([use]) => cueName(use)));
   const box = spec.box(lesson);
+  const place = spec.world?.(lesson);
   const common: [string, string][] = [
     ["[[label x y z: text]]", `pins a short label (at most ${MAX_LABEL} characters) at the point (x, y, z); x from ${box.x.join(" to ")}, y from ${box.y.join(" to ")}, z from ${box.z.join(" to ")}`],
     ["[[highlight what]]", `makes something pulse; what is one of: ${Object.entries(spec.targets as Record<string, string>).map(([t, d]) => `${t} (${d})`).join(", ")}`],
     ["[[view v]]", `turns the camera: ${VIEWS.join(", ")}`],
     ["[[show layer]] / [[hide layer]]", `layers: ${spec.layers.join(", ")}`],
-    ...(spec.world
-      ? ([["[[world w]]", `turns the World ↔ Math dial: 1 shows the real place (${spec.world(lesson)}), 0 the bare maths, 0.5 both at once`]] as [string, string][])
+    ...(place
+      ? ([["[[world w]]", `turns the World ↔ Math dial: 1 shows the real place (${place}), 0 the bare maths, 0.5 both at once`]] as [string, string][])
       : []),
   ];
   const moves: [string, string][] = spec.tools(lesson).map((t) => [`[[${t.name}${Object.keys(t.properties).map((k) => ` ${k}`).join("")}]]`, t.description]);
@@ -61,7 +62,7 @@ export function parseCue(lesson: Lesson, body: string): SceneAction | string {
       return target ? ({ type: "highlight", target } as SceneAction) : `highlight one of ${targets.join(", ")}`;
     }
     case "world": {
-      if (!spec.world) return "this scene has no World ↔ Math dial";
+      if (!spec.world?.(lesson)) return "this scene has no World ↔ Math dial";
       const w = Number(args[0]);
       return args.length === 1 && Number.isFinite(w) && w >= 0 && w <= 1 ? { type: "world", value: w } : "world needs one number from 0 (maths) to 1 (the real place)";
     }

@@ -41,14 +41,21 @@ export type FlowScene = {
   zRange: [number, number];
   /** How the field's arrows are scaled. */
   arrowScale: number;
+  /**
+   * The real place behind the maths, for the World ↔ Math dial: wind through a
+   * meadow, the curve as a wire hoop with a bead on it, the surface as a soap
+   * film, the paddle wheel as a pinwheel. `tags` names things in both worlds,
+   * the place's words first, the maths (TeX) second.
+   */
+  world?: { start?: number; place: string; pole?: boolean; tags?: Partial<Record<FlowLayer, [string, string]>> };
 };
 
-export const FLOW_LAYERS = ["field", "surface", "grid", "normals", "curve", "probe", "wheel", "puff", "element"] as const;
+export const FLOW_LAYERS = ["field", "surface", "grid", "normals", "curve", "bead", "probe", "wheel", "puff", "element"] as const;
 export type FlowLayer = (typeof FLOW_LAYERS)[number];
-export type FlowTool = "probe" | "axis" | "puff" | "flip" | "point" | "param";
-export const FLOW_TARGETS = ["field", "surface", "grid", "normals", "curve", "probe", "wheel", "puff", "element"] as const;
+export type FlowTool = "probe" | "axis" | "puff" | "flip" | "point" | "param" | "bead";
+export const FLOW_TARGETS = ["field", "surface", "grid", "normals", "curve", "bead", "probe", "wheel", "puff", "element"] as const;
 export type FlowTarget = (typeof FLOW_TARGETS)[number];
-export const FLOW_READOUTS = ["F", "div", "curl", "spin", "puff", "flux", "circulation", "area", "point", "partials", "cross", "param"] as const;
+export const FLOW_READOUTS = ["F", "div", "curl", "spin", "puff", "flux", "circulation", "lap", "area", "point", "partials", "cross", "param"] as const;
 export type FlowReadout = (typeof FLOW_READOUTS)[number];
 
 export type FlowState = {
@@ -63,6 +70,8 @@ export type FlowState = {
   v: number;
   /** How much the last puff of air grew: its volume now over its volume at the start. */
   puff: number;
+  /** Where the bead is on the curve, as the curve's parameter t (0 to 2π). */
+  bead?: number;
 };
 
 export type FlowChange =
@@ -71,7 +80,11 @@ export type FlowChange =
   | { kind: "puff"; ratio: number }
   | { kind: "flip"; flipped: boolean; flux: number }
   | { kind: "point"; u: number; v: number }
-  | { kind: "param"; value: number; flux: number; circulation: number };
+  | { kind: "param"; value: number; flux: number; circulation: number }
+  /** The learner slid the bead to t; push is F · T there, the wind's push along the curve. */
+  | { kind: "bead"; t: number; push: number }
+  /** The bead went once round; circulation is what the wind's push added up to. */
+  | { kind: "lap"; circulation: number };
 
 export type FlowAction =
   | { type: "setProbe"; x?: number; y?: number; z?: number }
@@ -79,7 +92,8 @@ export type FlowAction =
   | { type: "setFlip"; flipped: boolean }
   | { type: "setSurfacePoint"; u?: number; v?: number }
   | { type: "setParam"; value: number }
-  | { type: "releasePuff" };
+  | { type: "releasePuff" }
+  | { type: "lap" };
 
 export type FlowKind = {
   layer: FlowLayer;
@@ -186,6 +200,13 @@ export function circulation(s: FlowScene, p: number, n = 1000): number {
   return sum;
 }
 
+/** The field's push along the curve at t: F · T, with T the unit tangent in the direction the curve goes. */
+export function pushAlong(s: FlowScene, t: number, p: number): number {
+  if (!s.curve) return 0;
+  const a = s.curve.c(t - 1e-4, p), b = s.curve.c(t + 1e-4, p);
+  return dot(field(s, s.curve.c(t, p)), unit(sub(b, a)));
+}
+
 /** Where a bit of air at `at` is after `t` seconds of the flow (Runge-Kutta, fixed steps). */
 export function carry(s: FlowScene, at: Vec3, t: number, steps = 24): Vec3 {
   let x = at;
@@ -266,6 +287,7 @@ export const flowSpec: KindSpec<"flow"> = {
     grid: "the surface's parameter grid lines",
     normals: "the surface's normal vectors (its orientation)",
     curve: "the closed curve and its direction",
+    bead: "the bead on the curve, pushed along it by the field",
     probe: "the probe point",
     wheel: "the paddle wheel at the probe",
     puff: "the puff of air carried by the flow",
@@ -300,6 +322,7 @@ export const flowSpec: KindSpec<"flow"> = {
       );
     }
     if (s.param) tools.push({ name: "set_param", description: `Set ${s.param.name}.`, properties: { value: { type: "number" } } });
+    if (s.curve) tools.push({ name: "run_bead", description: "Send the bead once round the curve, the field pushing it, with the push added up as it goes: the circulation.", properties: {}, required: [] });
     return tools;
   },
   toAction(l, name, a) {
@@ -317,6 +340,7 @@ export const flowSpec: KindSpec<"flow"> = {
       if ((a.u !== undefined && !isNum(a.u)) || (a.v !== undefined && !isNum(a.v))) return "u and v must be numbers";
       return { type: "setSurfacePoint", u: a.u as number | undefined, v: a.v as number | undefined };
     }
+    if (name === "run_bead") return s.curve ? { type: "lap" } : "there is no curve";
     if (name === "set_param") {
       if (!s.param) return "this lesson has nothing to set";
       const [lo, hi] = s.param.range;
@@ -367,9 +391,14 @@ export const flowSpec: KindSpec<"flow"> = {
         return `Moved the point on the surface to (${fixed(c.u, 2)}, ${fixed(c.v, 2)})`;
       case "param":
         return `Set the parameter to ${fixed(c.value, 2)}; flux ${fixed(c.flux, 3)}, circulation ${fixed(c.circulation, 3)}`;
+      case "bead":
+        return `Slid the bead to t = ${fixed(c.t, 2)}, where the push along the curve, F · T, is ${fixed(c.push, 2)}`;
+      case "lap":
+        return `The bead went once round; the push added up to ${fixed(c.circulation, 3)}`;
     }
   },
-  settles: (c) => c.kind === "probe" || c.kind === "axis" || c.kind === "point" || c.kind === "param",
+  settles: (c) => c.kind === "probe" || c.kind === "axis" || c.kind === "point" || c.kind === "param" || c.kind === "bead",
+  world: (l) => l.scene.world?.place,
 };
 
 /** For lessons: the flow's state a scene check sees, with the field's derived numbers. */
