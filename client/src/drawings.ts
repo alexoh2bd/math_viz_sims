@@ -8,6 +8,7 @@ import * as THREE from "three";
 import type { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { CSS2DObject } from "three/examples/jsm/renderers/CSS2DRenderer.js";
 import { SceneGraph, type Stored } from "../../shared/edit-scene/graph.ts";
+import { levelLines } from "../../shared/edit-scene/level.ts";
 import type { Color, Compiled, Op, SceneObject } from "../../shared/edit-scene/ops.ts";
 import type { Lesson } from "../../shared/lesson.ts";
 import { specFor } from "../../shared/scenes/index.ts";
@@ -25,12 +26,16 @@ export class Drawings {
   private readonly root = new THREE.Group();
   private readonly drawn = new Map<string, THREE.Object3D>();
   private readonly box: { x: [number, number]; y: [number, number]; z: [number, number] };
+  /** Heights as the lesson's scene draws them (a field scene draws its solid's heights scaled), so a drawing lines up with it. */
+  private readonly P: (x: number, y: number, z?: number) => THREE.Vector3;
   private clock = 0;
   private last = performance.now();
 
   constructor(scene: LessonScene, lesson: Lesson) {
     this.host = scene as unknown as Host;
     this.box = specFor(lesson).box(lesson as never);
+    const zs = lesson.scene.kind === "field" ? lesson.scene.heightScale : 1;
+    this.P = (x, y, z = 0) => V(x, y, z * zs);
     this.host.scene.add(this.root);
     const tick = (now: number) => {
       requestAnimationFrame(tick);
@@ -120,30 +125,40 @@ export class Drawings {
     const ok = (p: THREE.Vector3) => Number.isFinite(p.x + p.y + p.z);
     switch (c.kind) {
       case "point": {
-        const p = V(...c.at(s));
+        const p = this.P(...c.at(s));
         const m = new THREE.Mesh(new THREE.SphereGeometry(w * 3.2, 20, 14), ink);
         m.position.copy(p);
         g.add(m);
         return { obj: g, anchor: p };
       }
       case "label":
-        return { obj: g, anchor: V(...c.at(s)) };
+        return { obj: g, anchor: this.P(...c.at(s)) };
       case "vector": {
-        const from = V(...c.from(s)), d = V(...c.vec(s));
+        const from = this.P(...c.from(s)), d = this.P(...c.vec(s));
         if (ok(from) && ok(d) && d.length() > 1e-9) g.add(BaseScene.arrow(from, d, ink, w * 1.6));
         return { obj: g, anchor: from.clone().add(d) };
       }
       case "curve": {
-        const pts = Array.from({ length: 97 }, (_, i) => V(...c.r(c.t[0] + ((c.t[1] - c.t[0]) * i) / 96, s))).filter(ok);
+        const pts = Array.from({ length: 97 }, (_, i) => this.P(...c.r(c.t[0] + ((c.t[1] - c.t[0]) * i) / 96, s))).filter(ok);
         if (pts.length > 1) g.add(BaseScene.tube(pts, w * 1.2, ink));
         return { obj: g, anchor: pts[Math.floor(pts.length * 0.62)] ?? new THREE.Vector3() };
+      }
+      case "level": {
+        const lines = levelLines((x, y) => c.g(x, y, s) - c.value, b.x, b.y);
+        for (const line of lines) {
+          const pts = line.map(([x, y]) => this.P(x, y, c.z(x, y, s))).filter(ok);
+          if (pts.length > 1) g.add(BaseScene.tube(pts, w * 1.2, ink));
+        }
+        const longest = lines.reduce((a, l) => (l.length > a.length ? l : a), [] as [number, number][]);
+        const [ax, ay] = longest[Math.floor(longest.length * 0.62)] ?? [0, 0];
+        return { obj: g, anchor: this.P(ax, ay, c.z(ax, ay, s)) };
       }
       case "surface": {
         const n = 36;
         const pos: number[] = [];
         for (let i = 0; i <= n; i++)
           for (let j = 0; j <= n; j++) {
-            const p = V(...c.r(c.u[0] + ((c.u[1] - c.u[0]) * i) / n, c.v[0] + ((c.v[1] - c.v[0]) * j) / n, s));
+            const p = this.P(...c.r(c.u[0] + ((c.u[1] - c.u[0]) * i) / n, c.v[0] + ((c.v[1] - c.v[0]) * j) / n, s));
             pos.push(...(ok(p) ? [p.x, p.y, p.z] : [0, 0, 0]));
           }
         const idx: number[] = [];
@@ -157,7 +172,7 @@ export class Drawings {
         geo.setIndex(idx);
         geo.computeVertexNormals();
         g.add(new THREE.Mesh(geo, matte({ color, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false })));
-        return { obj: g, anchor: V(...c.r((c.u[0] + c.u[1]) / 2, c.v[0] + (c.v[1] - c.v[0]) * 0.15, s)) };
+        return { obj: g, anchor: this.P(...c.r((c.u[0] + c.u[1]) / 2, c.v[0] + (c.v[1] - c.v[0]) * 0.15, s)) };
       }
       case "field": {
         const k = 5;
@@ -169,16 +184,16 @@ export class Drawings {
         for (const a of list) {
           const m = Math.hypot(...a.F);
           if (!(m > 1e-9) || !Number.isFinite(m)) continue;
-          g.add(BaseScene.arrow(V(...a.at), V(...a.F).normalize().multiplyScalar(step * 0.75 * Math.cbrt(m / max)), ink, w * 0.9));
+          g.add(BaseScene.arrow(this.P(...a.at), this.P(...a.F).normalize().multiplyScalar(step * 0.75 * Math.cbrt(m / max)), ink, w * 0.9));
         }
-        return { obj: g, anchor: V(b.x[1], b.y[1], zs[0]!) };
+        return { obj: g, anchor: this.P(b.x[1], b.y[1], zs[0]!) };
       }
     }
   }
 
   private camera(lookAt?: [number, number, number], from?: [number, number, number]) {
-    const target = lookAt ? V(...lookAt) : this.host.controls.target.clone();
-    const pos = from ? V(...from) : target.clone().add(this.host.camera.position.clone().sub(this.host.controls.target));
+    const target = lookAt ? this.P(...lookAt) : this.host.controls.target.clone();
+    const pos = from ? this.P(...from) : target.clone().add(this.host.camera.position.clone().sub(this.host.controls.target));
     this.host.moveCamera(pos, target);
   }
 }

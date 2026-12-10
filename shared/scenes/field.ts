@@ -289,7 +289,7 @@ export const fieldSpec: KindSpec<"field"> = {
   readouts: FIELD_READOUTS,
   context: (l) =>
     `The field is $\\mathbf F = ${l.scene.field.tex}$, with curl $\\partial Q/\\partial x - \\partial P/\\partial y$.\n` +
-    `In the scene x and y lie on the plane and z is height; the curl solid's height is curl × ${l.scene.heightScale}.`,
+    `In the scene x and y lie on the plane and z is height. The curl solid stands at height z = curl (the picture squashes all heights the same way to fit, which you never need to allow for: write heights as they are in the maths, so a surface z = curl sits exactly on the solid).`,
   box: (l) => ({ x: [-l.scene.extent, l.scene.extent], y: [-l.scene.extent, l.scene.extent], z: [0, 10] }),
   tools: () => [],
   toAction: () => undefined,

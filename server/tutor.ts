@@ -184,6 +184,7 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
       const reply = (content: string) => messages.push({ role: "tool", tool_call_id: call.id, content });
       if (call.function.name === "edit_scene") {
         const { applied, errors } = drawn.apply(opsOf(call.function.arguments));
+        if (errors.length) console.warn(`tutor edit_scene refused: ${errors.join("; ")} (arguments: ${call.function.arguments.slice(0, 400)})`);
         if (applied.length) send({ type: "edit", ops: applied });
         reply(`${applied.length ? "Done." : "Nothing changed."}${errors.length ? ` Not done: ${errors.join("; ")}.` : ""}\nWhat you have drawn now:\n${drawn.describe()}`);
         continue;
@@ -239,7 +240,8 @@ const EDIT_SCENE: ChatTool = tool(
   "edit_scene",
   "Change the scene yourself: draw your own objects, change or remove them, move the camera anywhere, or animate. " +
     "Kinds and their fields: point {at}; vector {from, vec} (vec may use x, y, z: the point it starts from, so the field there is vec: [\"-y\", \"x\", \"x*z\"]); " +
-    "curve {r in t, t: [start, end]}; surface {z in x and y, x: [min, max], y: [min, max]} or {r in u and v, u: [..], v: [..]}; field {F in x, y, z}; label {at, text}. " +
+    "curve {r in t, t: [start, end]}; level {g in x and y, value, z}: the curve where g(x, y) = value, drawn at height z (a number, or in x and y), for a contour or any curve you'd otherwise have to solve for; " +
+    "surface {z in x and y, x: [min, max], y: [min, max]} (a rectangle) or {r in u and v, u: [..], v: [..]} (a disk of radius R: r = [\"u*cos(v)\", \"u*sin(v)\", height], u: [0, R], v: [0, 2*pi]); field {F in x, y, z}; label {at, text}. " +
     "Numbers or expressions as text (\"cos(t)\", \"2*pi\"). Any component may use s, a value that animate sweeps. Coordinates are the scene's maths ones, z up.",
   {
     ops: {
@@ -261,6 +263,8 @@ const EDIT_SCENE: ChatTool = tool(
           x: range,
           y: range,
           z: { anyOf: [{ type: "number" }, { type: "string" }] },
+          g: { anyOf: [{ type: "number" }, { type: "string" }], description: "level: g(x, y)" },
+          value: { type: "number", description: "level: the value g takes on the curve" },
           text: { type: "string" },
           label: { type: "string", description: "A short tag beside the object, TeX between $...$" },
           color: { type: "string", enum: [...COLORS] },

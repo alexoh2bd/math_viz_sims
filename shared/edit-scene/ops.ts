@@ -15,7 +15,7 @@ export type Range = [number, number];
 export const COLORS = ["pen", "coral", "x", "y", "z", "ink"] as const;
 export type Color = (typeof COLORS)[number];
 
-export const KINDS = ["point", "vector", "curve", "surface", "field", "label"] as const;
+export const KINDS = ["point", "vector", "curve", "level", "surface", "field", "label"] as const;
 export type ObjKind = (typeof KINDS)[number];
 
 /** The geometry of each kind of object. Which variables each may use is in VARS. */
@@ -25,6 +25,8 @@ export type Shape =
   | { kind: "vector"; from: Vec; vec: Vec }
   /** r(t) for t over `t`. */
   | { kind: "curve"; r: Vec; t: Range }
+  /** The curve g(x, y) = value (a contour, a boundary), traced over the scene's floor and drawn at height z (which may use x and y). */
+  | { kind: "level"; g: Num; value: number; z?: Num }
   /** A graph z = f(x, y) over x and y ranges, or a parametric r(u, v) over u and v ranges. */
   | { kind: "surface"; z: Num; x: Range; y: Range }
   | { kind: "surface"; r: Vec; u: Range; v: Range }
@@ -52,6 +54,7 @@ const VARS: Record<ObjKind, Record<string, string[]>> = {
   point: { at: ["t"] },
   vector: { from: ["t"], vec: ["x", "y", "z", "t"] },
   curve: { r: ["t"] },
+  level: { g: ["x", "y"], z: ["x", "y"] },
   surface: { z: ["x", "y"], r: ["u", "v"] },
   field: { F: ["x", "y", "z"] },
   label: { at: ["t"] },
@@ -135,6 +138,7 @@ export type Compiled =
   | { kind: "point"; at: (s: number) => [number, number, number] }
   | { kind: "vector"; from: (s: number) => [number, number, number]; vec: (s: number) => [number, number, number] }
   | { kind: "curve"; r: (t: number, s: number) => [number, number, number]; t: Range }
+  | { kind: "level"; g: (x: number, y: number, s: number) => number; value: number; z: (x: number, y: number, s: number) => number }
   | { kind: "surface"; r: (u: number, v: number, s: number) => [number, number, number]; u: Range; v: Range }
   | { kind: "field"; F: (x: number, y: number, z: number, s: number) => [number, number, number]; at_z?: number }
   | { kind: "label"; at: (s: number) => [number, number, number]; text: string };
@@ -175,6 +179,14 @@ export function compileShape(o: Record<string, unknown>): Compiled | string {
       const r = vec("r");
       if (typeof r === "string") return r;
       return { kind, r: (t, s) => r({ t, s }), t: o.t };
+    }
+    case "level": {
+      const g = compileExpr(o.g as Num, ["x", "y"]);
+      if (typeof g === "string") return `g: ${g}`;
+      if (typeof o.value !== "number" || !Number.isFinite(o.value)) return "a level curve needs value: the number g(x, y) equals on it";
+      const z = compileExpr((o.z ?? 0) as Num, ["x", "y"]);
+      if (typeof z === "string") return `z: ${z}`;
+      return { kind, g: (x, y, s) => g({ x, y, s }), value: o.value, z: (x, y, s) => z({ x, y, s }) };
     }
     case "surface": {
       if (o.z !== undefined) {

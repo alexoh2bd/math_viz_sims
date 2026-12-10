@@ -15,6 +15,7 @@ const FIELDS: Record<string, string[]> = {
   point: ["at"],
   vector: ["from", "vec"],
   curve: ["r", "t"],
+  level: ["g", "value", "z"],
   surface: ["z", "x", "y", "r", "u", "v"],
   field: ["F", "at_z"],
   label: ["at", "text"],
@@ -136,6 +137,8 @@ function describeOne({ obj, compiled: c, anim }: Stored): string {
       return `${obj.id}: vector ${vec(c.vec(s))} from ${pt(c.from(s))}${tag}${moving}`;
     case "curve":
       return `${obj.id}: curve r(t) = ${src(o.r)}, t from ${n(c.t[0])} to ${n(c.t[1])}${tag}${moving}`;
+    case "level":
+      return `${obj.id}: level curve ${String(o.g)} = ${n(c.value)}, drawn at z = ${String(o.z ?? 0)}${tag}${moving}`;
     case "surface":
       return o.z !== undefined
         ? `${obj.id}: surface z = ${String(o.z)} over x in [${(o.x as number[]).map(n).join(", ")}], y in [${(o.y as number[]).map(n).join(", ")}]${tag}${moving}`

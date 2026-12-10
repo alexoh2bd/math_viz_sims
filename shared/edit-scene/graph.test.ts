@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { SceneGraph } from "./graph.ts";
+import { levelLines } from "./level.ts";
 import { compileExpr } from "./ops.ts";
 
 describe("expressions", () => {
@@ -53,5 +54,31 @@ describe("edit_scene ops", () => {
     const h = new SceneGraph();
     h.restore(JSON.parse(JSON.stringify(g.snapshot())));
     expect(h.describe()).toBe(g.describe());
+  });
+});
+
+describe("level curves", () => {
+  test("a circle is one closed line on it", () => {
+    const lines = levelLines((x, y) => x * x + y * y - 1, [-2, 2], [-2, 2]);
+    expect(lines).toHaveLength(1);
+    const l = lines[0]!;
+    expect(l[0]).toEqual(l.at(-1));
+    for (const [x, y] of l) expect(Math.abs(Math.hypot(x, y) - 1)).toBeLessThan(0.01);
+  });
+
+  test("the island's contour through the hiker is the ellipse round the origin, not round the hiker", () => {
+    const g = new SceneGraph();
+    expect(g.apply([{ op: "add", id: "C", kind: "level", g: "4 - x^2/2 - y^2", value: 2.5, z: 2.5 }]).errors).toEqual([]);
+    expect(g.describe()).toBe("C: level curve 4 - x^2/2 - y^2 = 2.5, drawn at z = 2.5");
+    const [line] = levelLines((x, y) => 4 - (x * x) / 2 - y * y - 2.5, [-3, 3], [-3, 3]);
+    const xs = line!.map((p) => p[0]), ys = line!.map((p) => p[1]);
+    expect(Math.max(...xs)).toBeCloseTo(Math.sqrt(3), 1);
+    expect(Math.min(...ys)).toBeCloseTo(-Math.sqrt(1.5), 1);
+  });
+
+  test("an open line stays open", () => {
+    const lines = levelLines((x, y) => y - x, [-1, 1], [-1, 1]);
+    expect(lines).toHaveLength(1);
+    expect(lines[0]![0]).not.toEqual(lines[0]!.at(-1));
   });
 });

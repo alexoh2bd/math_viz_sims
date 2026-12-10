@@ -33,6 +33,7 @@ type Shape =
   | { kind: "point"; at: Vec }
   | { kind: "vector"; from: Vec; vec: Vec }   // vec may use x, y, z: the point it starts from
   | { kind: "curve"; r: Vec; t: [number, number] }
+  | { kind: "level"; g: Num; value: number; z?: Num }  // g(x, y) = value, traced by the page, drawn at height z
   | { kind: "surface"; z: Num; x: [number, number]; y: [number, number] }
   | { kind: "surface"; r: Vec; u: [number, number]; v: [number, number] }
   | { kind: "field"; F: Vec; at_z?: number }
@@ -50,6 +51,32 @@ type Op =
 The model calls `edit_scene({ ops: [...] })`. The schema is flat (one object
 type with every field optional), which cheap models fill more reliably than a
 union.
+
+## Getting drawings right
+
+A drawing that is valid but wrong is worse than none. The fixes are better
+primitives and context, not checks:
+
+- **Don't make the model solve for curves.** A contour has to be solved for
+  (x²/2 + y² = 1.5) before it can be written as r(t). The model got that wrong
+  every time: an ellipse centred on the hiker, a circle of radius 3.2, a formula
+  in y that was refused. `level` takes g(x, y) = c as the maths states it, and
+  the page traces it with marching squares (`shared/edit-scene/level.ts`). Since
+  then, contours have come out right 6 times out of 6.
+- **One coordinate system.** The field kind draws heights squashed
+  (× `heightScale`). Drawings are squashed the same way, and the prompt says to
+  write heights as they are in the maths. When the factor was shown to the
+  model, it either forgot it or applied it twice. Now z = 3r² sits exactly on
+  the lesson's solid (4 out of 4).
+- **Say how to draw common shapes.** The tool description shows a disk as a
+  parametric surface. Before, a "solid over a smaller circle" was drawn over a
+  square.
+
+The page sends the scene's state every turn, and the lesson's geometry (F, the
+surfaces, the curve, the box) is in the prompt. A `read_scene` tool would add a
+round trip without telling the model anything new: nothing changes during a
+turn except through its own edits, and the result of `edit_scene` reports
+those.
 
 ## How it works
 
@@ -117,10 +144,15 @@ of the rest.
 - **Valid ops:** 87% were valid first time. The prototype's main errors are
   handled now: the op list sent as a string is read leniently, `t` works as the
   animated value, and long labels are no longer refused.
-- **Wrong drawings:** about 1 drawing in 7 was valid but wrong, for example F's
-  formula tagged "curl F", or a wrong height scale. The likely fix, not done
-  yet, is to let the model use the lesson's own quantities by name (`F`,
-  `curl`, the surface's height) instead of re-deriving formulas.
+- **Wrong drawings:** about 1 drawing in 7 was valid but wrong. The causes found
+  since then are fixed: contours (now `level`), heights in field scenes, and
+  disks (see "Getting drawings right"). In a live batch of 17 turns across
+  stokes-hoop, cubic-swirl, island-hike, saddle-hill, net-flux and ice-cream:
+  - before these fixes, every drawing of a contour, a disk or a height in a
+    field scene was wrong;
+  - after them, every drawing checked was right: the wind on the hoop, dS, a
+    taller dome, the cone and the sphere, contours, and the bowl over a smaller
+    disk and out to r = 1.5.
 - **Cost:** about 1.5¢ for about 110 calls.
 
 ## Not done
