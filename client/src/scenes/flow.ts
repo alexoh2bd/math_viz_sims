@@ -114,7 +114,7 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
   private tools: ReadonlySet<string> = new Set();
   private paramSlider: HTMLElement | null = null;
   /** The bead on the curve: where it is, and its lap when it is sent round. */
-  private lap: { t0: number; k: number; total: number } | null = null;
+  private lap: { t0: number; k: number; total: number; driven: boolean } | null = null;
   private lapTotal: number | null = null;
   private readonly bead = new THREE.Group();
   private readonly beadMat = matte({ color: 0xd2453a, roughness: 0.25, metalness: 0.1 });
@@ -313,7 +313,7 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
     if (!this.s.curve) return;
     this.visible.add("bead");
     this.applyVisibility();
-    this.lap = { t0: this.state.bead ?? 0, k: 0, total: 0 };
+    this.lap = { t0: this.state.bead ?? 0, k: 0, total: 0, driven: this.driving > 0 };
     this.lapTotal = null;
     this.invalidate();
   }
@@ -960,7 +960,7 @@ export class FlowScene3D extends BaseScene<FlowLayer, FlowTarget> implements Les
       if (k1 >= 1) {
         this.lapTotal = L.total;
         this.lap = null;
-        this.emit({ kind: "lap", circulation: this.lapTotal });
+        this.emit({ kind: "lap", circulation: this.lapTotal }, L.driven);
       }
       moving = true;
     }

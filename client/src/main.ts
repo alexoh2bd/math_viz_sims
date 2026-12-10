@@ -818,7 +818,8 @@ function renderTools(step: Step) {
 scene.onChange((c, driven) => {
   const step = lesson.steps[current]!;
   if (!driven) answerInScene(step, c);
-  if (step.answer.kind === "scene" && !solved.has(step.id) && checkAnswer(step.answer, "", scene.state).ok) {
+  // Only the learner's own move answers a step done in the scene: the tutor showing it doesn't.
+  if (!driven && step.answer.kind === "scene" && !solved.has(step.id) && checkAnswer(step.answer, "", scene.state).ok) {
     // A beat to watch what they just did (the wheel spin up, the walker arrive) before the lesson answers.
     window.setTimeout(() => {
       if (lesson.steps[current] === step) markSolved(step);

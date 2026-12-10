@@ -235,8 +235,11 @@ export abstract class BaseScene<L extends string, T extends string> {
     this.dirty = true;
   }
 
+  /** Inside apply(): the lesson or the tutor is changing the scene, not the learner. */
+  protected driving = 0;
+
   /** Tells the listeners; `driven` when the lesson or the tutor made the change rather than the learner. */
-  protected emit(c: SceneChange, driven = false) {
+  protected emit(c: SceneChange, driven = this.driving > 0) {
     this.invalidate();
     for (const fn of this.listeners) fn(c, driven);
   }
@@ -252,29 +255,34 @@ export abstract class BaseScene<L extends string, T extends string> {
   }
 
   apply(action: SceneAction) {
-    this.invalidate();
-    switch (action.type) {
-      case "showLayer":
-        if (action.on) this.visible.add(action.layer as L);
-        else this.visible.delete(action.layer as L);
-        this.applyVisibility();
-        break;
-      case "highlight":
-        this.pulses.push({ target: action.target as T, t: 0 });
-        break;
-      case "annotate":
-        this.note(V(...action.at), action.text, this.groups.marks, "note ink");
-        break;
-      case "camera":
-        this.moveCamera(this.viewPosition(action.view), this.viewTarget());
-        break;
-      case "readout":
-        break; // readouts are page UI, handled by the step runner
-      case "world":
-        if (this.supportsWorld()) this.worldGlide = { from: this.worldT, to: Math.min(1, Math.max(0, action.value)), t: 0 };
-        break;
-      default:
-        this.applyOwn(action);
+    this.driving += 1;
+    try {
+      this.invalidate();
+      switch (action.type) {
+        case "showLayer":
+          if (action.on) this.visible.add(action.layer as L);
+          else this.visible.delete(action.layer as L);
+          this.applyVisibility();
+          break;
+        case "highlight":
+          this.pulses.push({ target: action.target as T, t: 0 });
+          break;
+        case "annotate":
+          this.note(V(...action.at), action.text, this.groups.marks, "note ink");
+          break;
+        case "camera":
+          this.moveCamera(this.viewPosition(action.view), this.viewTarget());
+          break;
+        case "readout":
+          break; // readouts are page UI, handled by the step runner
+        case "world":
+          if (this.supportsWorld()) this.worldGlide = { from: this.worldT, to: Math.min(1, Math.max(0, action.value)), t: 0 };
+          break;
+        default:
+          this.applyOwn(action);
+      }
+    } finally {
+      this.driving -= 1;
     }
   }
 

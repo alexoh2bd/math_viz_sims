@@ -135,7 +135,7 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
   private clouds: THREE.Group[] = [];
   private clock = 0;
   private risen = 0;
-  private drops: { path: [number, number][]; t: number; ball: THREE.Mesh; trail: THREE.Group }[] = [];
+  private drops: { path: [number, number][]; t: number; ball: THREE.Mesh; trail: THREE.Group; driven: boolean }[] = [];
   private readonly mat = {
     land: matte({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.92 }),
     earth: matte({ vertexColors: true, roughness: 0.95 }),
@@ -313,7 +313,7 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
     const ball = new THREE.Mesh(new THREE.SphereGeometry(0.055, 20, 14), this.mat.rain);
     const trail = new THREE.Group();
     this.groups.rain.add(ball, trail);
-    this.drops.push({ path, t: 0, ball, trail });
+    this.drops.push({ path, t: 0, ball, trail, driven: this.driving > 0 });
     while (this.drops.length > MAX_TRAILS) {
       const old = this.drops.shift()!;
       old.ball.removeFromParent();
@@ -1086,7 +1086,7 @@ export class SurfaceScene3D extends BaseScene<SurfaceLayer, SurfaceTarget> imple
       }
       if (d.t >= 1) {
         const [sx, sy] = d.path[0]!, [ex, ey] = d.path[n]!;
-        this.emit({ kind: "rain", x: sx, y: sy, toX: ex, toY: ey, crossings: contourCrossings(this.s, d.path) });
+        this.emit({ kind: "rain", x: sx, y: sy, toX: ex, toY: ey, crossings: contourCrossings(this.s, d.path) }, d.driven);
       }
     }
 
