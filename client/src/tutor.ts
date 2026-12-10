@@ -1,5 +1,5 @@
 import type { NotTheAnswer, SceneAction } from "../../shared/lesson.ts";
-import type { Op } from "../../shared/scene-agent/ops.ts";
+import type { Op, SceneObject } from "../../shared/edit-scene/ops.ts";
 import type { SceneTask } from "../../shared/scenes/spec.ts";
 
 export type ChatLine = { role: "learner" | "tutor"; text: string };
@@ -27,8 +27,8 @@ export type TutorTurn = {
   /** The working on the board for the current step, in order. */
   board?: BoardLine[];
   provider: "openrouter" | "chatgpt";
-  /** PROTOTYPE: the tutor's own objects in the scene, for /api/tutor-agent to check edits against. */
-  objects?: unknown[];
+  /** What the tutor has drawn in the scene so far (edit_scene). */
+  objects?: SceneObject[];
 };
 
 /**
@@ -46,16 +46,14 @@ export async function askTutor(
     note: (t: string) => void;
     action: (a: SceneAction, cue: string, channel: Spoken) => void;
     task: (t: SceneTask) => void;
-    /** PROTOTYPE (docs/scene-agent.md): edit_scene ops, and the [[show id]] cues that reveal what they add. */
-    edit?: (ops: Op[]) => void;
-    reveal?: (id: string) => void;
+    /** Changes the tutor made to the scene itself (edit_scene). */
+    edit: (ops: Op[]) => void;
   },
   signal?: AbortSignal,
-  url = "/api/tutor",
 ): Promise<{ ok: boolean }> {
   let res: Response;
   try {
-    res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(turn), signal });
+    res = await fetch("/api/tutor", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(turn), signal });
   } catch {
     return { ok: false };
   }
@@ -72,14 +70,13 @@ export async function askTutor(
       const line = buffer.slice(0, nl);
       buffer = buffer.slice(nl + 1);
       if (!line.trim()) continue;
-      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction; cue?: string; channel?: Spoken; task?: SceneTask; ops?: Op[]; id?: string };
+      const e = JSON.parse(line) as { type: string; text?: string; action?: SceneAction; cue?: string; channel?: Spoken; task?: SceneTask; ops?: Op[] };
       if (e.type === "text" && e.text) on.text(e.text);
       else if (e.type === "say" && e.text) on.say(e.text);
       else if (e.type === "note" && e.text) on.note(e.text);
       else if (e.type === "action" && e.action) on.action(e.action, e.cue ?? "", e.channel ?? "say");
       else if (e.type === "task" && e.task) on.task(e.task);
-      else if (e.type === "edit" && e.ops) on.edit?.(e.ops);
-      else if (e.type === "reveal" && e.id) on.reveal?.(e.id);
+      else if (e.type === "edit" && e.ops) on.edit(e.ops);
       else if (e.type === "error") ok = false;
     }
   }

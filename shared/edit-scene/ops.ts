@@ -1,9 +1,7 @@
-// PROTOTYPE (docs/scene-agent.md): one general way to edit the scene, for the
-// tutor and, later, for lessons. A call to edit_scene is a short list of ops on
-// a graph of objects with ids. Geometry is written as maths expressions (text),
-// never as code, so an op can be checked, stored, replayed, described back to
-// the model, and sent over the wire. Everything here is pure: the server checks
-// ops with it and the client draws what it accepts.
+// edit_scene: how the tutor draws in a lesson's scene. A call is a list of ops
+// on the tutor's own objects, each with an id. Geometry is written as maths
+// expressions (text), never as code, so an op can be checked, sent over the
+// wire and described back to the model.
 
 import type { MathNode } from "mathjs";
 import { parse } from "../mathjs.ts";
@@ -13,7 +11,7 @@ export type Num = number | string;
 export type Vec = [Num, Num, Num];
 export type Range = [number, number];
 
-/** The tutor's few pens: blue is the tutor's own ink; the axis colours mean x, y and z (or r_u, r_v, a normal). */
+/** The tutor's pens: blue is its own ink; the axis colours mean x, y and z (or r_u, r_v, a normal). */
 export const COLORS = ["pen", "coral", "x", "y", "z", "ink"] as const;
 export type Color = (typeof COLORS)[number];
 
@@ -59,15 +57,6 @@ const VARS: Record<ObjKind, Record<string, string[]>> = {
   label: { at: ["t"] },
 };
 
-export const LIMITS = {
-  opsPerCall: 8,
-  /** Tutor objects alive at once. */
-  objects: 12,
-  exprLength: 80,
-  labelLength: 40,
-  maxSeconds: 8,
-};
-
 // ---------- expressions ----------
 
 const FUNCTIONS = new Set(["sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "exp", "log", "sqrt", "cbrt", "abs", "sec", "csc", "cot", "nthRoot", "log10"]);
@@ -82,7 +71,6 @@ export type Fn = (scope: Record<string, number>) => number;
 export function compileExpr(src: Num, vars: readonly string[]): Fn | string {
   if (typeof src === "number") return Number.isFinite(src) ? () => src : "must be a finite number";
   if (typeof src !== "string" || !src.trim()) return "must be a number or an expression";
-  if (src.length > LIMITS.exprLength) return `expression longer than ${LIMITS.exprLength} characters`;
   let node: MathNode;
   try {
     node = parse(src.replaceAll("π", "pi").replaceAll("θ", "t").replaceAll("**", "^"));
@@ -140,9 +128,7 @@ function compileVec(v: unknown, vars: readonly string[], name: string): VecFn | 
 
 const isRange = (r: unknown): r is Range => Array.isArray(r) && r.length === 2 && r.every((x) => typeof x === "number" && Number.isFinite(x)) && r[0] < r[1];
 
-// ---------- the compiled object: what the validator, the description and the renderer all use ----------
-
-export type Box = { x: Range; y: Range; z: Range };
+// ---------- the compiled object: what the description and the renderer use ----------
 
 /** An object with its expressions turned into functions of s (and its own variables). */
 export type Compiled =
@@ -165,7 +151,6 @@ export function compileShape(o: Record<string, unknown>): Compiled | string {
       if (typeof at === "string") return at;
       if (kind === "label") {
         if (typeof o.text !== "string" || !o.text.trim()) return "a label needs text";
-        if (o.text.length > LIMITS.labelLength) return `label text must be at most ${LIMITS.labelLength} characters`;
         return { kind, at: (s) => at({ s, t: s }), text: o.text.trim() };
       }
       return { kind, at: (s) => at({ s, t: s }) };
@@ -210,48 +195,4 @@ export function compileShape(o: Record<string, unknown>): Compiled | string {
       return { kind, F: (x, y, z, s) => F({ x, y, z, s }), at_z: o.at_z as number | undefined };
     }
   }
-}
-
-/** Points to check an object at: enough to catch one that leaves the box or isn't defined. */
-export function samplePoints(c: Compiled, s: number, box: Box): [number, number, number][] {
-  const lin = (r: Range, n: number) => Array.from({ length: n }, (_, i) => r[0] + ((r[1] - r[0]) * i) / (n - 1));
-  switch (c.kind) {
-    case "point":
-    case "label":
-      return [c.at(s)];
-    case "vector": {
-      const a = c.from(s), d = c.vec(s);
-      return [a, [a[0] + d[0], a[1] + d[1], a[2] + d[2]]];
-    }
-    case "curve":
-      return lin(c.t, 48).map((t) => c.r(t, s));
-    case "surface":
-      return lin(c.u, 9).flatMap((u) => lin(c.v, 9).map((v) => c.r(u, v, s)));
-    case "field":
-      // The field is drawn inside the box; what matters is that it is defined there and not wild.
-      return lin(box.x, 4).flatMap((x) => lin(box.y, 4).map((y): [number, number, number] => c.F(x, y, c.at_z ?? (box.z[0] + box.z[1]) / 2, s)));
-  }
-}
-
-/** How far outside the box (as a share of its size) an object may reach. */
-const MARGIN = 0.25;
-
-export function outside(c: Compiled, s: number, box: Box): string | null {
-  const pts = samplePoints(c, s, box);
-  const bad = pts.filter((p) => !p.every(Number.isFinite)).length;
-  if (bad > pts.length * 0.1) return "it is undefined over much of its range";
-  if (c.kind === "field") {
-    const big = Math.max(...pts.filter((p) => p.every(Number.isFinite)).map((p) => Math.hypot(...p)));
-    return big > 1e4 ? "the field is far too large to draw" : null;
-  }
-  const axes = ["x", "y", "z"] as const;
-  for (const p of pts) {
-    if (!p.every(Number.isFinite)) continue;
-    for (const [i, a] of axes.entries()) {
-      const [lo, hi] = box[a];
-      const m = (hi - lo) * MARGIN;
-      if (p[i]! < lo - m || p[i]! > hi + m) return `it leaves the scene: ${a} must stay within ${lo} to ${hi}`;
-    }
-  }
-  return null;
 }

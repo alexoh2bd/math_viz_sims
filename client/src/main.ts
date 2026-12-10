@@ -17,7 +17,7 @@ import { Mascot } from "./mascot.ts";
 import { Panes } from "./panes.ts";
 import type { ToolUI } from "./scenes/base.ts";
 import { createScene } from "./scenes/index.ts";
-import { SceneAgentLayer } from "./scene-agent.ts";
+import { Drawings } from "./drawings.ts";
 import { setTex } from "./tex.ts";
 import { Sounds } from "./sounds.ts";
 import { AskRow } from "./asks.ts";
@@ -50,9 +50,8 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", ...children
 }
 
 const scene = createScene($("stage"), lesson);
-/** PROTOTYPE (docs/scene-agent.md): with ?agent, the tutor also draws with edit_scene. */
-const agent = new URLSearchParams(location.search).has("agent") ? new SceneAgentLayer(scene, lesson) : null;
-if (agent && import.meta.env.DEV) (window as unknown as { sceneAgent: SceneAgentLayer }).sceneAgent = agent;
+/** What the tutor draws in the scene on top of the lesson's (edit_scene). */
+const drawings = new Drawings(scene, lesson);
 const spec = specFor(lesson);
 const log = startSession(lesson.id);
 const voice = new Voice();
@@ -226,7 +225,7 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
       lessonId: lesson.id, step: current, solved: [...solved], scene: describeScene(), history,
       notTheAnswer: opts.notTheAnswer, tries, nudge: opts.nudge, provider: tutorModel(),
       predicting: Boolean(guessing()), reflecting: opts.reflecting, board: board.working(),
-      ...(agent ? { objects: agent.objects() } : {}),
+      objects: drawings.objects(),
     },
     {
       say: (t) => {
@@ -264,19 +263,11 @@ async function askTheTutor(opts: { notTheAnswer?: NotTheAnswer; nudge?: "idle" |
         sentences.cue(() => setTask(t));
       },
       edit: (ops) => {
-        if (!turn.signal.aborted) agent?.edit(ops);
-      },
-      reveal: (id) => {
-        if (turn.signal.aborted) return;
-        raw.say += `[[show ${id}]]`;
-        sentences.cue(() => agent?.reveal(id));
+        if (!turn.signal.aborted) drawings.edit(ops);
       },
     },
     turn.signal,
-    agent ? "/api/tutor-agent" : "/api/tutor",
   );
-  // Anything the tutor drew but never cued appears once it has finished speaking.
-  if (agent && !turn.signal.aborted) sentences.cue(() => agent.revealAll());
   if (tutorTurn === turn) tutorTurn = null;
   // The last words, and anything cued after them.
   if (!turn.signal.aborted) sentences.flush();
@@ -349,7 +340,7 @@ function enterStep(i: number) {
   setTask(null);
   taskTools.clear();
   scene.clearMarks();
-  agent?.reset(i, [...solved]);
+  drawings.clear();
   scene.setLayers(step.layers);
   scene.setLabels?.(step.labels ?? {});
   run(step.onEnter as SceneAction[] | undefined);
@@ -968,7 +959,7 @@ function finishTask(c: SceneChange): boolean {
 function describeScene() {
   const seen = [...readoutBox.querySelectorAll(".readout")].map((r) => `${r.querySelector<HTMLElement>(".label")?.dataset.raw}: ${r.querySelector("b")?.textContent}`);
   const waiting = task ? `\ntask waiting for the learner: "${task.prompt}" (${task.kind})` : "";
-  return `${scene.describe()}\nreadouts on screen: ${seen.length ? seen.join("; ") : "none"}${waiting}${agent ? `\n${agent.describe()}` : ""}`;
+  return `${scene.describe()}\nreadouts on screen: ${seen.length ? seen.join("; ") : "none"}${waiting}\n${drawings.describe()}`;
 }
 
 const readoutBox = $("readouts");

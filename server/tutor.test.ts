@@ -97,6 +97,24 @@ describe("tutor", () => {
     expect(sent[1]!.messages.at(-1)).toMatchObject({ role: "tool" });
   });
 
+  test("the tutor changes the scene itself with edit_scene, on top of what it has already drawn", async () => {
+    const edit = (id: string, ops: object[]) => ({ index: Number(id.slice(1)), id, function: { name: "edit_scene", arguments: JSON.stringify({ ops }) } });
+    const { fetchFn, sent } = fakeOpenRouter([
+      [
+        { content: "Look at the arrow there." },
+        { tool_calls: [edit("c0", [{ op: "add", id: "T2", kind: "vector", from: [1, 0, 0], vec: [0, 1, 0] }, { op: "update", id: "T1", at: [0, 0, 2] }, { op: "add", id: "Bad", kind: "point", at: ["q", 0, 0] }])] },
+      ],
+    ]);
+    const before = [{ id: "T1", kind: "point", at: [0, 0, 1] }];
+    const es = await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn }) } })(turn({ objects: before } as never)));
+    expect(es.filter((e) => e.type === "edit")).toEqual([
+      { type: "edit", ops: [{ op: "add", id: "T2", kind: "vector", from: [1, 0, 0], vec: [0, 1, 0] }, { op: "update", id: "T1", kind: "point", at: [0, 0, 2] }] },
+    ]);
+    expect((sent[0] as unknown as { tools: { function: { name: string } }[] }).tools.map((t) => t.function.name)).toEqual(["ask_in_scene", "edit_scene"]);
+    // A reply already written stands: the result isn't worth another round.
+    expect(sent).toHaveLength(1);
+  });
+
   test("the learner's words reach the model as the last user message", async () => {
     const { fetchFn, sent } = fakeOpenRouter([[{ content: "Good question." }]]);
     await events(await createTutor({ models: { openrouter: createOpenRouterModel({ apiKey: "k", fetch: fetchFn })  } })(turn()));
@@ -242,7 +260,7 @@ describe("other kinds of scene", () => {
     expect(toTask(islandHike, '{"prompt":"Walk to the summit","kind":"move","x":0,"y":0,"max":0.2}')).toEqual({ prompt: "Walk to the summit", kind: "move", min: 0, max: 0.2, x: 0, y: 0 });
     expect(toTask(islandHike, '{"prompt":"Face west","kind":"heading","min":170,"max":190}')).toEqual({ prompt: "Face west", kind: "heading", min: 170, max: 190 });
     expect(toTask(islandHike, '{"prompt":"x","kind":"wheel"}')).toMatch(/kind must be one of move, heading, rain/);
-    expect(toolsFor(islandHike).map((t) => t.function.name)).toEqual(["ask_in_scene"]);
+    expect(toolsFor(islandHike).map((t) => t.function.name)).toEqual(["ask_in_scene", "edit_scene"]);
     const prompt = systemPrompt(islandHike, turn({ lessonId: "island-hike", solved: [], step: 0 }));
     expect(prompt).toContain("[[move_hiker x y]]");
     expect(prompt).not.toContain("name tags");

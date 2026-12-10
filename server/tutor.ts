@@ -2,6 +2,8 @@ import { type CuePiece, CueStream, cueGuide, parseCue } from "../shared/cues.ts"
 import { type Channel, ReplyStream } from "../shared/reply.ts";
 import type { Answer, Lesson, NotTheAnswer, SceneAction } from "../shared/lesson.ts";
 import { lessons } from "../shared/lessons/index.ts";
+import { SceneGraph } from "../shared/edit-scene/graph.ts";
+import { COLORS, KINDS, type Op, type SceneObject } from "../shared/edit-scene/ops.ts";
 import { specFor } from "../shared/scenes/index.ts";
 import type { Args, SceneTask } from "../shared/scenes/spec.ts";
 
@@ -50,6 +52,8 @@ export type TutorRequest = {
   reflecting?: boolean;
   /** The working on the board for the current step, in order. */
   board?: BoardLine[];
+  /** What the tutor has drawn in the scene so far (edit_scene). */
+  objects?: SceneObject[];
   provider: Provider;
 };
 
@@ -64,6 +68,8 @@ export type TutorEvent =
   /** A scene cue the tutor wrote at this point in what it said (or wrote); `cue` is how it was written. */
   | { type: "action"; action: SceneAction; cue: string; channel: Spoken }
   | { type: "task"; task: SceneTask }
+  /** Changes the tutor made to the scene with edit_scene, to apply in order. */
+  | { type: "edit"; ops: Op[] }
   | { type: "error"; message: string }
   | { type: "done" };
 
@@ -119,6 +125,8 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
   if (req.nudge) messages.push({ role: "user", content: NUDGE_NOTE[req.nudge] });
   let taskSet = false;
   let wrote = false;
+  const drawn = new SceneGraph();
+  drawn.restore(req.objects);
   let notes = 0;
   /** A note arrives in pieces; it goes to the board once its line is complete. */
   let noteLine = "";
@@ -174,8 +182,14 @@ async function runTurn(lesson: Lesson, req: TutorRequest, model: TutorModel, sen
     messages.push({ role: "assistant", content: text || null, tool_calls: toolCalls });
     for (const call of toolCalls) {
       const reply = (content: string) => messages.push({ role: "tool", tool_call_id: call.id, content });
+      if (call.function.name === "edit_scene") {
+        const { applied, errors } = drawn.apply(opsOf(call.function.arguments));
+        if (applied.length) send({ type: "edit", ops: applied });
+        reply(`${applied.length ? "Done." : "Nothing changed."}${errors.length ? ` Not done: ${errors.join("; ")}.` : ""}\nWhat you have drawn now:\n${drawn.describe()}`);
+        continue;
+      }
       if (call.function.name !== "ask_in_scene") {
-        reply(`There is no tool called ${call.function.name}. Use the scene through cues in your text, like ${cueGuide(lesson)[0]![0]}.`);
+        reply(`There is no tool called ${call.function.name}. Use the scene through cues in your text, like ${cueGuide(lesson)[0]![0]}, or edit_scene.`);
         continue;
       }
       const task = taskSet ? "only one task at a time" : toTask(lesson, call.function.arguments);
@@ -213,7 +227,75 @@ export function toolsFor(lesson: Lesson): ChatTool[] {
       },
       ["prompt", "kind"],
     ),
+    EDIT_SCENE,
   ];
+}
+
+const num3 = { type: "array", items: { type: "number" }, minItems: 3, maxItems: 3 };
+const vec3 = { type: "array", items: { anyOf: [{ type: "number" }, { type: "string" }] }, minItems: 3, maxItems: 3, description: "[x, y, z]: numbers, or expressions as text" };
+const range = { type: "array", items: { type: "number" }, minItems: 2, maxItems: 2 };
+
+const EDIT_SCENE: ChatTool = tool(
+  "edit_scene",
+  "Change the scene yourself: draw your own objects, change or remove them, move the camera anywhere, or animate. " +
+    "Kinds and their fields: point {at}; vector {from, vec} (vec may use x, y, z: the point it starts from, so the field there is vec: [\"-y\", \"x\", \"x*z\"]); " +
+    "curve {r in t, t: [start, end]}; surface {z in x and y, x: [min, max], y: [min, max]} or {r in u and v, u: [..], v: [..]}; field {F in x, y, z}; label {at, text}. " +
+    "Numbers or expressions as text (\"cos(t)\", \"2*pi\"). Any component may use s, a value that animate sweeps. Coordinates are the scene's maths ones, z up.",
+  {
+    ops: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          op: { type: "string", enum: ["add", "update", "remove", "camera", "animate"] },
+          id: { type: "string", description: "Your name for the object, like T1 (remove: \"all\" removes all of yours)" },
+          kind: { type: "string", enum: [...KINDS] },
+          at: vec3,
+          from: { ...vec3, description: "vector: where it starts. camera: the point to look from" },
+          vec: vec3,
+          r: vec3,
+          F: vec3,
+          t: range,
+          u: range,
+          v: range,
+          x: range,
+          y: range,
+          z: { anyOf: [{ type: "number" }, { type: "string" }] },
+          text: { type: "string" },
+          label: { type: "string", description: "A short tag beside the object, TeX between $...$" },
+          color: { type: "string", enum: [...COLORS] },
+          look_at: num3,
+          s: { ...range, description: "animate: sweep s from s[0] to s[1]" },
+          seconds: { type: "number" },
+        },
+        required: ["op"],
+      },
+    },
+  },
+);
+
+/** The ops in an edit_scene call, read leniently: models sometimes send the list as a JSON string, or one op on its own. */
+export function opsOf(rawArgs: string): unknown {
+  let a: unknown;
+  try {
+    a = JSON.parse(rawArgs || "{}");
+  } catch {
+    return "arguments were not valid JSON";
+  }
+  if (Array.isArray(a)) return a;
+  const o = a as { ops?: unknown; op?: unknown } | null;
+  if (!o || typeof o !== "object") return o;
+  let ops = o.ops;
+  if (typeof ops === "string") {
+    try {
+      ops = JSON.parse(ops);
+    } catch {
+      return ops;
+    }
+  }
+  if (ops && typeof ops === "object" && !Array.isArray(ops)) return [ops];
+  if (ops === undefined && typeof o.op === "string") return [o];
+  return ops;
 }
 
 function tool(name: string, description: string, properties: Record<string, object>, required = Object.keys(properties)): ChatTool {
@@ -320,6 +402,10 @@ How to use them:
 - Your marks fade when the learner acts and when you reply again; mark something again to refer back to it.
 - A mark never gives the answer away: don't label the thing they are asked to find.
 - Marks are you showing. When the learner could find it out by doing it, set a task with ask_in_scene instead.
+
+Changing the scene yourself (edit_scene):
+The lesson sets up the scene, but you can change it whenever a picture would help more than words: draw a vector at a point, a curve or surface from a formula, a point or a label; move the camera anywhere; animate something along s. When the learner asks to see something the lesson's scene doesn't have (a vector it doesn't show, a view from underneath, a surface for comparison), draw it or move the camera this way rather than settling for the nearest cue. Write SAY and WRITE first, then call edit_scene in the same reply. Your objects stay until you change or remove them, or the step changes; the scene below lists them under "drawn by you". The same rule as marks: never draw the answer to the current step.
+For example: SAY: It heads this way here. WRITE: … and in the same reply edit_scene({"ops": [{"op": "add", "id": "T1", "kind": "vector", "from": [1, 0, 0], "vec": [0, 1, 0], "label": "$\\mathbf r'(0)$"}]}). To look from underneath: {"op": "camera", "from": [0, -1, -3], "look_at": [0, 0, 0]}.
 For example:
 ${spec.examples.map(([say, write]) => `SAY: ${say}\nWRITE: ${write}`).join("\nOr:\n")}
 
@@ -383,7 +469,7 @@ function stuck(tries: number) {
 
 // ---------- request checking ----------
 
-export function parseRequest(body: unknown): TutorRequest | string {
+function parseRequest(body: unknown): TutorRequest | string {
   if (!body || typeof body !== "object") return "expected a JSON object";
   const b = body as Record<string, unknown>;
   if (typeof b.lessonId !== "string" || !lessons[b.lessonId]) return "unknown lesson";
@@ -409,7 +495,8 @@ export function parseRequest(body: unknown): TutorRequest | string {
   if (typeof notTheAnswer === "string") return notTheAnswer;
   const board = readBoard(b.board);
   if (typeof board === "string") return board;
-  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, notTheAnswer, tries, nudge, provider, predicting: b.predicting === true, reflecting: b.reflecting === true, board };
+  const objects = Array.isArray(b.objects) ? (b.objects as SceneObject[]) : [];
+  return { lessonId: b.lessonId, step: b.step, solved: b.solved as string[], scene: b.scene, history, notTheAnswer, tries, nudge, provider, predicting: b.predicting === true, reflecting: b.reflecting === true, board, objects };
 }
 
 function readBoard(v: unknown): BoardLine[] | string {
