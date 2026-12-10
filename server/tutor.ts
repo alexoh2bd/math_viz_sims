@@ -383,7 +383,7 @@ function stuck(tries: number) {
 
 // ---------- request checking ----------
 
-function parseRequest(body: unknown): TutorRequest | string {
+export function parseRequest(body: unknown): TutorRequest | string {
   if (!body || typeof body !== "object") return "expected a JSON object";
   const b = body as Record<string, unknown>;
   if (typeof b.lessonId !== "string" || !lessons[b.lessonId]) return "unknown lesson";

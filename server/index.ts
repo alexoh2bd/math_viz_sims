@@ -12,6 +12,7 @@ import { createStt } from "./stt.ts";
 import { createOpenRouterModel, createOpenRouterQuestions } from "./openrouter.ts";
 import { createSuggester, SuggestError } from "./suggest.ts";
 import { createTutor } from "./tutor.ts";
+import { createSceneAgentTutor } from "./scene-agent.ts";
 
 const port = Number(process.env.PORT ?? 8811);
 const db = openDb(process.env.DB_PATH ?? "data/sessions.db");
@@ -23,6 +24,13 @@ const chatgptAuth = createChatGptAuth({
 const openRouterKey = process.env.OPENROUTER_API_KEY;
 // Both models stay ready; each tutor turn says which to use. ChatGPT needs a sign-in first.
 const tutor = createTutor({
+  models: {
+    chatgpt: createChatGptModel({ auth: chatgptAuth }),
+    ...(openRouterKey ? { openrouter: createOpenRouterModel({ apiKey: openRouterKey }) } : {}),
+  },
+});
+// PROTOTYPE (docs/scene-agent.md): the same tutor with edit_scene, for lesson.html?agent.
+const sceneAgentTutor = createSceneAgentTutor({
   models: {
     chatgpt: createChatGptModel({ auth: chatgptAuth }),
     ...(openRouterKey ? { openrouter: createOpenRouterModel({ apiKey: openRouterKey }) } : {}),
@@ -50,6 +58,7 @@ app.post("/api/transcribe", async (c) => transcribe(await c.req.arrayBuffer(), c
 
 // One tutor turn, streamed back as newline-delimited JSON (see TutorEvent).
 app.post("/api/tutor", async (c) => tutor(await c.req.json().catch(() => null)));
+app.post("/api/tutor-agent", async (c) => sceneAgentTutor(await c.req.json().catch(() => null)));
 
 // Two or three questions the learner could ask next (see server/suggest.ts).
 app.post("/api/suggest", async (c) => {
